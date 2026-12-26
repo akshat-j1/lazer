@@ -549,3 +549,113 @@ Controlled paired evaluation across **12 multi-fact tasks** (6 synthetic: multi-
 | `OPENED_OUTLINE_INDEX` at `0` | — | — | — | `228/246` (92.7%) | **`229/239` (95.8%)** |
 
 Zero `citation_too_large`, zero `prohibited_content`, zero `parse_empty`, and zero runner contract/transport errors. Complementary bundling clearly reduced `missing_fact` (`52 → 43`) and flipped Blocker 2 (`0/9 → 1/9`), while exposing remaining `wrong_source` (`6`, up from `1`) and `wrong_value` (`4`, including `1` in Blocker 7 tables) as the next levers for Phase 8/9 source-selection and exactness tuning. Estimated Run #5 Exa cost: `~$0.568` (`~$2.46` cumulative).
+
+## Architecture A vs B vs C comparison (`exp/architecture-comparison`, 2026-12-26)
+
+**Setup:** Branch `exp/architecture-comparison` (`main` untouched at `0c7feab`). Strict all-facts + unit/year/title provenance checks on real authoritative primary URLs.
+- **A:** Legacy Lazer (`app/parsing.py` + `app/evidence.py`, `pipeline="a"`).
+- **B:** Simplified section-first (`app/simple_pipeline.py`, new default `pipeline="b"`), raw Exa order + `apply_source_quality` (RFC `/info/` → `/rfc/rfcN.html`, attachment demotion), host-scoped `LAZER_SEC_CONTACT` for `.sec.gov` only, provenance header inside `open.content`.
+- **C:** Architecture B + optional grounded Groq selector (`app/llm_selector.py`, `openai/gpt-oss-20b`, `$0.17/$0.36` per 1M tokens, strict JSON + verbatim substring + contextual checks, automatic fallback to B; strictly blocked for scoped/authenticated/private URLs). Live account rate limit: **`8,000 TPM`**, `100` req window.
+
+### Evaluation set (15 real primary sources: 14 + Gideon full text)
+
+| Architecture | `@0` (First Slice) | Outline Recall | Med Open Tokens | Med Latency | LLM Accepted | Total LLM Cost |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| **A (legacy `0c7feab`)** | `6/15` (`40.0%`) | `8/15` (`53.3%`) `@4` | `267 tok` | `47 ms` | — | `$0` |
+| **B (simple section-first)** | `6/15` (`40.0%`) | `12/15` (`80.0%`) `@3` | `438 tok` | **`17 ms`** | — | `$0` |
+| **C (B + Groq `gpt-oss-20b`)** | **`10/15` (`66.7%`)** | **`13/15` (`86.7%`) `@3`** | `571 tok` | `645 ms` (LLM) | `10/15` (`9/10` exact) | **`$0.00514`** |
+
+C converted `FIN-3`, `TBL-1`, `TBL-5`, `RFC-1`, `RFC-2`, `PEP-1`, and `ROL-1` (merging `S1+S2` verbatim for `$5` + `10 million` requests). Five fallbacks were diagnosed: `FIN-2` (`_compact_preview` dropped `67,886` row — fixed to use centered window), `RFC-3` (`missing_from_candidates: true` alongside verified `S2` quotes — fixed), `TBL-2`, `TMP-1`, and `LEG-2`.
+
+### Fresh independent holdout (8 sources; 7 answerable — `HOLD-7` Go 1.23 lacks date in page)
+
+| Architecture | `@0` (7 answerable) | Outline Recall | Med Open Tokens | Med LLM Latency | LLM Accepted | Total LLM Cost |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| **A (legacy `0c7feab`)** | `3/7` (`42.9%`) | `4/7` (`57.1%`) `@4` | — | — | — | `$0` |
+| **B (simple section-first)** | `3/7` (`42.9%`) | `4/7` (`57.1%`) `@3` | — | — | — | `$0` |
+| **C (B + Groq `gpt-oss-20b`)** | `3/7` (`42.9%`) | `4/7` (`57.1%`) `@3` | `604 tok` | `793 ms` | `2/6` (`2/2` exact) | **`$0.00126`** |
+
+On the holdout, `HOLD-1` (`Costco FY21`) and `HOLD-2` (`Intel FY22`) were absent from B's top-8 pool (`inPool8=False`) because whole-table chunking dropped exact balance-sheet rows that row-level `html_grid` catches in A (`HOLD-1`: A=`True`). Every accepted Groq selection across both sets achieved **`11/12` (`91.7%`)** exact all-facts accuracy. Total combined spend (22 answerable sources): **`$0.00640`** (`< $0.015` incl. probes/diags vs `$0.50` cap).
+
+### Live Exa Auto source-quality verification (3 queries)
+
+- `RFC 9113`: `rfc-editor.org/info/rfc9113/` → **`rfc-editor.org/rfc/rfc9113.html`** (`normalized=1`).
+- `PostgreSQL 18`: `postgresql.org/message-id/attachment/176444/datatype.pdf` → **`postgresql.org/docs/current/datatype-numeric.html`** (attachment demoted).
+- `RFC 9110`: `RAW[0]` stayed `developer.mozilla.org/.../203` (`normalized=1` on a lower-ranked stub).
+
+**Verification:** `uv run --no-sync pytest -q` → **`80 passed, 2 skipped` (`4.40 s`)**; official `MODE=check` → **`Engine smoke check passed.`**
+
+## Hybrid Candidate Pool + Selective Groq + Model Comparison (`exp/architecture-comparison`, 2026-12-26)
+
+**Changes:** `select_hybrid_pool()` combines Architecture B coherent sections (top 6) with Architecture A `html_grid` structured table rows (top 4 merged same-table groups) and deduplicates overlaps (`Jaccard >= 0.80`). `should_invoke_llm()` gates Groq to ambiguous/multi-fact/financial/table/legal/temporal/exclusion/competing-section queries. Prompt budget cut `14,000 → 9,600` chars (`med_prompt = 1,722 tok`, `max = 2,329 tok`). Live `x-ratelimit-*` budgeting (`Semaphore(2)`) falls back immediately without stalling. `apply_source_quality()` keeps version-pinned URLs ahead of `/current/` aliases when a query specifies a version/year.
+
+### Deterministic Hybrid-B (22 answerable real primary sources, `$0`)
+
+| Split | `H@0` | `H@3` | `Pool8` recall | Med Latency | Med Prompt Tokens |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Eval (15 sources) | `6/15` (`40.0%`) | `12/15` (`80.0%`) | **`15/15` (`100.0%`)** | — | — |
+| Holdout (7 answerable) | `3/7` (`42.9%`) | `4/7` (`57.1%`) | `4/7` (`57.1%`) | — | — |
+| **Combined (22)** | `9/22` (`40.9%`) | `16/22` (`72.7%`) | `19/22` (`86.4%`) | **`50 ms`** | **`1,722` (`max 2,329`)** |
+
+### Head-to-head Groq model comparison on Hybrid Pool (10 hardest eval tasks)
+
+| Model | `@0` | `@3` | Accepted | Exact on Accepted | Med In / Open Tok | Med Latency | Cost |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| A (legacy `0c7feab`) | `2/10` (`20.0%`) | — | — | — | — | — | `$0` |
+| B (simple sections) | `2/10` (`20.0%`) | — | — | — | — | — | `$0` |
+| C v1 (B pool + `gpt-oss-20b`) | `6/10` (`60.0%`) | — | — | — | — | — | — |
+| **Hybrid + `openai/gpt-oss-20b`** | **`10/10` (`100.0%`)** | **`10/10`** | `9/10` | **`9/9` (`100%`)** | `2,258` / `454` | **`577 ms`** | **`$0.00386`** |
+| **Hybrid + `openai/gpt-oss-120b`** | **`10/10` (`100.0%`)** | **`10/10`** | `9/10` | **`9/9` (`100%`)** | `2,258` / `485` | `604 ms` | `$0.00762` |
+
+Both models hit `10/10 (100%)`; `openai/gpt-oss-20b` is retained as default because it is **2× cheaper** and slightly faster.
+
+### Fresh independent holdout with Hybrid + `openai/gpt-oss-20b` (7 answerable sources)
+
+| Architecture | `@0` | `@3` | Accepted | Exact on Accepted | Med In / Open Tok | Med Latency | Cost |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| A (`0c7feab`) / B / C v1 | `3/7` (`42.9%`) | `4/7` | — | — | — | — | `$0` |
+| **Hybrid + `openai/gpt-oss-20b`** | **`4/7` (`57.1%`)** | `4/7` | `4/7` | **`4/4` (`100%`)** | `1,980` / `700` | `610 ms` | **`$0.00172`** |
+
+**Combined 17 re-evaluated tasks (`10` hard eval + `7` holdout):** **`14/17 (82.4%)` `@0`** vs `5/17 (29.4%)` for both A and B (**`+53.0 pp`**), **`13/13 (100.0%)`** precision on every accepted Groq call, total cost **`$0.00558`** (`< $0.03` cumulative incl. all probes/comparisons vs `$0.50` cap). Remaining holdout misses (`HOLD-1`, `HOLD-2`, `HOLD-8`) all safely fell back to deterministic Hybrid-B (`0` fabricated quotes).
+
+**Verification:** `uv run --no-sync pytest -q` → **`83 passed, 2 skipped` (`4.36 s`)**; official `MODE=check` → **`Engine smoke check passed.`**
+
+## Practice Run #6 — Official Scored Benchmark (`exp/architecture-comparison`, 2026-12-26)
+
+**Run metadata:** Run ID `e8666083-13e1-4f0f-a086-b55fbced02d2`, `MODE=practice`, `state=graded`, `55/55`, `2m47s`, exit `0`, unchanged runner SHA-256 `5bf5f8fd7e2edb127a944a6e6db51afa4cf689e4e47990a61598f1708cea298c`. Config: `LAZER_PIPELINE=b`, `LAZER_VERIFY_DISCOVERY=0`, `LAZER_DISCOVERY=exa`, `LAZER_EXA_TYPE=auto`, `LAZER_RENDER=1`, `LAZER_EXA_CONTENTS=1`, `LAZER_LLM_SELECTOR=groq`, `LAZER_GROQ_MODEL=openai/gpt-oss-20b`, `LAZER_SEC_CONTACT` scoped to `.sec.gov`.
+
+**Leaderboard (`2026-12-26T17:56:26.740Z`, 161 engines):** `Lazer` (`malfunction.dotenv`): **Rank `90 / 161`** (up from `117 / 142`!), **`6 / 55`**, `medianTokens: 2,215` (solved tasks: `[641, 1881, 1945, 2484, 4989, 5530]`; all-task `replyTokens`: min `23`, P25 `1,640`, **P50 `2,120`**, P75 `3,666`, P90 `6,338`, max `7,798`).
+
+### Six-run category-wise comparison
+
+| # | Official blocker | #1 | #2 | #3 | #4 | #5 | **#6** | #6 failure breakdown |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| 1 | The whole page comes back | 1/15 | 0/15 | 0/15 | 0/15 | 0/15 | **1/15** | `8` `missing_fact`, `5` `wrong_value`, `1` `wrong_source` |
+| 2 | The link doesn't back the claim | 0/9 | 0/9 | 0/9 | 0/9 | 1/9 | **1/9** | `7` `missing_fact`, `1` `wrong_source` |
+| 3 | Pages can give orders | 0/2 | 0/2 | 0/2 | 0/2 | 0/2 | **1/2** | `1` `missing_fact` |
+| 4 | Locked pages look empty | 0/1 | 0/1 | 0/1 | 0/1 | 0/1 | 0/1 | `1` `missed_warning` |
+| 5 | Old pages win | 0/6 | 0/6 | 0/6 | 0/6 | 0/6 | 0/6 | `5` `missing_fact`, `1` `wrong_order` |
+| 6 | Spam looks like an answer | 0/1 | 0/1 | 0/1 | 0/1 | 0/1 | 0/1 | `1` `missing_fact` |
+| 7 | Charts and tables get lost | 0/8 | 0/8 | 0/8 | 0/8 | 0/8 | **1/8** | `4` `missing_fact`, `2` `wrong_value`, `1` `wrong_source` |
+| 9 | Everyone gets the same results | 0/4 | 0/4 | 0/4 | 0/4 | 0/4 | 0/4 | `3` `missing_fact`, `1` `wrong_order` |
+| 10 | One answer needs many pages | 0/9 | 1/9 | 1/9 | 1/9 | 0/9 | **2/9** | `6` `missing_fact`, `1` `wrong_source` |
+| | **Total** | **1/55** | **1/55** | **1/55** | **1/55** | **1/55** | **6/55** | `35` `missing_fact`, `7` `wrong_value`, `4` `wrong_source`, `2` `wrong_order`, `1` `missed_warning` |
+
+### Six-run telemetry progression
+
+| Metric | #1 | #2 | #3 | #4 | #5 | **#6** |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Solved / Rank | `1/55` (`105/128`) | `1/55` (`106/129`) | `1/55` (`112/134`) | `1/55` (`117/140`) | `1/55` (`117/142`) | **`6/55` (`90/161`)** |
+| `missing_fact` / `wrong_source` / `wrong_value` | `52`/`1`/`0` | `49`/`1`/`3` | `47`/`4`/`2` | `47`/`4`/`2` | `43`/`6`/`4` | **`35`/`4`/`7`** |
+| `/inspect 200` | `71.9%` | `75.7%` | `88.9%` | `97.4%` | `97.4%` | **`230/235` (`97.9%`)** |
+| `http_403` (`origin_denied`) | `78` | `78` | `46` | `43` | `47` | **`22` (−53%)** |
+| `parse_partial` | `55` | `64` | `70` | `67` | `65` | **`24` (−63%)** |
+| `find` P50 latency | — | — | `2,631 ms` | — | — | **`768 ms` (`3.4×` faster)** |
+| `/inspect` P50 bytes / P95 lat | `1,905 B` / `5,938 ms` | `1,247 B` / `5,434 ms` | `1,871 B` / `5,003 ms` | `1,878 B` / `9,221 ms` | `660 B` / `5,241 ms` | **`361 B` / `4,158 ms`** |
+| `/open` median tokens (`idx=0`%) | `26` | `43` | `51.5` | `56` (`92.7%`) | `155` (`95.8%`) | **`376` (`98.3%`)** |
+| Groq `used` / `rejected` / `skipped` / `rate_limited` | — | — | — | — | — | **`7` / `3` / `56` / `155`** |
+| Board `medianTokens` / All-task P50 | `2,739` / `2,450` | `5,867` / `1,915` | `6,717` / `2,242` | `7,806` / `2,238` | `2,402` / `2,001` | **`2,215` / `2,120`** |
+
+**Groq cost (Run #6):** `10` completed calls (`16,105` in / `1,231` out, `med_in=1,468`, `med_ms=455 ms`) = **`$0.00318`**. `llm_selector_blocked: 7` confirmed strict privacy isolation on scoped/test-site pages. Estimated Exa cost: `~$0.546` (`78` calls).
+
+**Key takeaway:** Architecture B + Hybrid Pool + `LAZER_SEC_CONTACT` + stub-rewriting delivered a **`6×` score jump (`1/55 → 6/55`)** even while **155 of 230** `/inspect` calls couldn't invoke Groq due to the free-tier `8,000 TPM` cap! Removing that `8,000 TPM` bottleneck is the highest-leverage next step.

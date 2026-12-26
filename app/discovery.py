@@ -148,6 +148,95 @@ def destination_key(url: str, policy: DestinationPolicy) -> str:
     return str(target)
 
 
+RFC_INFO_STUB = re.compile(r"^https?://(?:www\.)?rfc-editor\.org/info/rfc(\d+)/?$", re.I)
+LOW_VALUE_ATTACHMENT = re.compile(
+    r"(?:/message-id/attachment/|/pipermail/|/mail-archive/|/archive/attachments/|/listarchive/attachment)",
+    re.I,
+)
+PRIMARY_DOC_PATH = re.compile(r"(?:/docs/|/doc/|/rfc/rfc\d+|/manual/|/assignments/|/pep-\d+|/archives/edgar/data/)", re.I)
+CURRENT_ALIAS_PATH = re.compile(r"/(?:current|latest|stable)(?:/|$)", re.I)
+VERSION_TOKEN = re.compile(
+    r"\b(?:(?:go|python|pg|postgresql|django|ruby|sqlite|v)\s*v?(\d+(?:\.\d+)*)|((?:19|20)\d{2})|(\d+)\s+manual)\b",
+    re.I,
+)
+
+
+def _query_version_tokens(query: str) -> set[str]:
+    """Extract explicit version/year numbers requested by the user (e.g. '18', '1.24', '2023')."""
+    out: set[str] = set()
+    for m in VERSION_TOKEN.finditer(query):
+        tok = next((g for g in m.groups() if g), "")
+        if tok:
+            out.add(tok.casefold())
+    return out
+
+
+def normalize_source_url(url: str) -> tuple[str, bool]:
+    """Promote known metadata-stub URL patterns to their canonical full-text specification URL.
+
+    Never replaces an explicit version or reporting period with a 'current'/'latest' alias:
+    e.g. /info/rfc9113/ maps strictly to /rfc/rfc9113.html (same RFC number).
+    """
+    m = RFC_INFO_STUB.match(url.strip())
+    if m:
+        return f"https://www.rfc-editor.org/rfc/rfc{m.group(1)}.html", True
+    return url, False
+
+
+def source_quality_tier(url: str) -> float:
+    """General URL-shape quality signal favoring full-text primary docs over attachments/stubs."""
+    if LOW_VALUE_ATTACHMENT.search(url):
+        return -1.0
+    if RFC_INFO_STUB.match(url):
+        return -0.6
+    score = 0.0
+    if is_authoritative_host(url):
+        score += 0.35
+    if PRIMARY_DOC_PATH.search(url):
+        score += 0.25
+    return score
+
+
+def apply_source_quality(candidates: list[Candidate], query: str = "") -> tuple[list[Candidate], int]:
+    """Normalize metadata-stub URLs to their exact-version full-text specs, demote
+    mailing-list attachments, and when the query specifies an explicit version/year,
+    keep matching version-pinned URLs ahead of generic /current/ or /latest/ aliases.
+    """
+    req_versions = _query_version_tokens(query) if query else set()
+    # Only demote /current/ aliases if the query asked for a specific version AND
+    # at least one candidate already carries that version in its URL or title.
+    has_versioned_match = False
+    if req_versions:
+        for cand in candidates:
+            hay = f"{cand.url} {cand.title}".casefold()
+            if not CURRENT_ALIAS_PATH.search(cand.url) and any(
+                re.search(rf"(?<![0-9.]){re.escape(v)}(?![0-9.])", hay) for v in req_versions
+            ):
+                has_versioned_match = True
+                break
+
+    normalized_count = 0
+    seen: set[str] = set()
+    items: list[tuple[int, int, Candidate]] = []
+    for pos, cand in enumerate(candidates):
+        new_url, changed = normalize_source_url(cand.url)
+        if changed:
+            normalized_count += 1
+        if new_url in seen:
+            continue
+        seen.add(new_url)
+        if LOW_VALUE_ATTACHMENT.search(new_url):
+            bucket = 2
+        elif has_versioned_match and CURRENT_ALIAS_PATH.search(new_url):
+            bucket = 1
+        else:
+            bucket = 0
+        updated = Candidate(new_url, cand.title, cand.description, cand.date, cand.prior) if changed else cand
+        items.append((bucket, pos, updated))
+    items.sort(key=lambda t: (t[0], t[1]))
+    return [c for _, _, c in items], normalized_count
+
+
 def subject_match(normalized_query: str, title: str) -> float:
     normalized = " ".join(terms(title))
     if not normalized:

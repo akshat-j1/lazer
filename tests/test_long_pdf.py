@@ -31,7 +31,7 @@ def long_manual():
 async def test_late_pdf_page_retrieval_respects_distinct_queries_and_issued_ids(client_for):
     with serve({"/long.pdf": long_manual()}) as (base, policy, requests):
         url = base + "/long.pdf"
-        async with client_for(create_app(policy, CatalogProvider())) as client:
+        async with client_for(create_app(policy, CatalogProvider(), pipeline="a")) as client:
             started = perf_counter()
             first = await post(client, "/inspect", url=url, query="alternate overpressure relief tube clearance")
             initial_ms = round((perf_counter() - started) * 1000, 2)
@@ -54,7 +54,7 @@ async def test_late_pdf_page_retrieval_respects_distinct_queries_and_issued_ids(
 async def test_pdf_page_index_truncation_is_explicit(client_for, monkeypatch):
     monkeypatch.setattr("app.pdf_index.INDEX_PAGE_LIMIT", 42)
     with serve({"/long.pdf": long_manual()}) as (base, policy, _):
-        async with client_for(create_app(policy, CatalogProvider())) as client:
+        async with client_for(create_app(policy, CatalogProvider(), pipeline="a")) as client:
             response = await post(client, "/inspect", url=base + "/long.pdf", query="alternate overpressure relief tube")
     assert response.status_code == 200
     assert "screened 42/76 pages" in response.json()["warnings"][0]["detail"]

@@ -50,6 +50,9 @@ ALLOWED_SIGNALS = frozenset(signal_name for signal_name, _ in SIGNAL_CLASS) | {
     "exa_contents_fallback", "exa_contents_blocked",
     "account_cookie_used", "account_origin_mismatch", "source_authority_preserved",
     "revalidated_304", "temporal_warning", "security_quoted_preserved",
+    "source_url_normalized", "llm_selector_used", "llm_selector_fallback",
+    "llm_selector_rejected", "llm_selector_rate_limited", "llm_selector_blocked",
+    "llm_selector_skipped", "hybrid_pool_used",
 }
 ALLOWED_MEASURES = frozenset({
     "discovery_ms", "provider_candidates", "admissible_candidates", "verified_sources",
@@ -58,7 +61,7 @@ ALLOWED_MEASURES = frozenset({
     "evidence_tokens_estimate", "provider_calls", "provider_failures", "query_variants",
     "opened_outline_index", "has_role", "has_freshness", "has_source", "has_account",
     "query_words", "fallback_used", "rendered_playwright", "exa_contents_fallback",
-    "account_session_used",
+    "account_session_used", "llm_prompt_tokens", "llm_completion_tokens", "llm_ms",
 })
 
 

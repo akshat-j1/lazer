@@ -84,7 +84,7 @@ async def test_randomized_static_workflows(client_for, seed):
     with serve(pages) as (base, policy, requests):
         generated, entries, tasks = corpus(base, seed=seed)
         pages.update(generated)
-        application = create_app(policy, CatalogProvider(tuple(entries)))
+        application = create_app(policy, CatalogProvider(tuple(entries)), pipeline="a")
         async with client_for(application) as client:
             cold = [await workflow(client, task, base + task.path) for task in tasks]
             warm = [await workflow(client, task, base + task.path) for task in tasks]
@@ -98,7 +98,7 @@ async def test_interleaved_inspect_registers_exact_slices(client_for):
     pages = {"/plain": "Garnet conveyor speed is 57 metres per minute.\n\nBeryl drive current is 12 A."}
     with serve(pages) as (base, policy, requests):
         url = base + "/plain"
-        app = create_app(policy, CatalogProvider())
+        app = create_app(policy, CatalogProvider(), pipeline="a")
         async with client_for(app) as client:
             results = await asyncio.gather(*[
                 post(client, "/inspect", url=url, query=query)
@@ -146,7 +146,7 @@ async def test_snapshot_refresh_does_not_change_issued_evidence(client_for):
     pages = {"/plain": "Hearth reservoir capacity is 33 litres."}
     with serve(pages) as (base, policy, requests):
         url = base + "/plain"
-        app = create_app(policy, CatalogProvider())
+        app = create_app(policy, CatalogProvider(), pipeline="a")
         async with client_for(app) as client:
             first = await post(client, "/inspect", url=url, query="Hearth capacity")
             old_id = first.json()["outline"][0]["slice_id"]

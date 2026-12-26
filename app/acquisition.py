@@ -158,15 +158,33 @@ def account_scope_key(login_url: str, username: str, cookie: str) -> str:
 
 
 class Fetcher:
-    def __init__(self, policy: DestinationPolicy, *, user_agent: str = "LazerEvidenceSearch/0.3"):
+    def __init__(
+        self, policy: DestinationPolicy, *, user_agent: str = "LazerEvidenceSearch/0.3",
+        host_user_agents: dict[str, str] | None = None,
+    ):
         self.policy = policy
         self.user_agent = user_agent
+        self.host_user_agents: dict[str, str] = {}
+        if host_user_agents:
+            for suffix, ua in host_user_agents.items():
+                if not ua or not ua.isascii() or any(ord(ch) < 32 or ord(ch) == 127 for ch in ua):
+                    raise ValueError("Host-specific User-Agent must be printable ASCII")
+                self.host_user_agents[suffix.lstrip(".").casefold()] = ua
         self.pool = httpcore.AsyncConnectionPool(
             ssl_context=ssl.create_default_context(cafile=certifi.where()),
             network_backend=PinnedBackend(policy),
             max_connections=12,
             max_keepalive_connections=8,
         )
+
+    def user_agent_for(self, url: httpx.URL, fallback: str) -> str:
+        if not self.host_user_agents:
+            return fallback
+        host = (url.raw_host.decode("ascii") if url.raw_host else "").rstrip(".").casefold()
+        for suffix, ua in self.host_user_agents.items():
+            if host == suffix or host.endswith("." + suffix):
+                return ua
+        return fallback
 
     async def close(self):
         await self.pool.aclose()
@@ -186,9 +204,11 @@ class Fetcher:
 
     async def post_json(
         self, value: str, payload: bytes, user_agent: str, extra_headers: dict[str, str] | None = None,
+        *, response_headers: dict[str, str] | None = None,
     ) -> bytes:
         response = await self.read(
-            value, json_only=True, user_agent=user_agent, method="POST", body=payload, extra_headers=extra_headers,
+            value, json_only=True, user_agent=user_agent, method="POST", body=payload,
+            extra_headers=extra_headers, response_headers=response_headers,
         )
         return response.body
 
@@ -197,6 +217,7 @@ class Fetcher:
         method: str = "GET", body: bytes | None = None, extra_headers: dict[str, str] | None = None,
         cookie: str | None = None, allowed_origin: tuple[str, str, int] | None = None,
         etag: str | None = None, last_modified: str | None = None,
+        response_headers: dict[str, str] | None = None,
     ) -> Download:
         if cookie is not None and (
             not cookie or any(ord(ch) < 32 or ord(ch) == 127 for ch in cookie) or allowed_origin is None
@@ -210,7 +231,7 @@ class Fetcher:
             )
             headers_out = {
                 "Host": url.netloc.decode("ascii"),
-                "User-Agent": user_agent,
+                "User-Agent": user_agent if json_only else self.user_agent_for(url, user_agent),
                 "Accept": "application/json" if json_only else
                           "text/html, application/xhtml+xml, application/pdf, text/plain;q=0.9, application/json;q=0.8",
                 "Accept-Encoding": "identity" if json_only else "gzip, deflate",
@@ -236,6 +257,9 @@ class Fetcher:
                     extensions={"timeout": {"connect": 5, "read": 12, "write": 5, "pool": 5}},
                 ) as response:
                     headers = httpx.Headers(response.headers)
+                    if response_headers is not None:
+                        for k, v in headers.items():
+                            response_headers[k.lower()] = v
                     if response.status in REDIRECTS:
                         if json_only:
                             raise EngineError("blocked", "Search provider redirected the request.", 403)

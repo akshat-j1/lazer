@@ -67,7 +67,7 @@ async def test_independent_precision_holdout(client_for):
     results, failures = [], []
     with serve(pages) as (base, policy, _):
         entries = tuple(Candidate(base + url, title, desc) for url, title, desc in CATALOG)
-        async with client_for(create_app(policy, CatalogProvider(entries))) as client:
+        async with client_for(create_app(policy, CatalogProvider(entries), pipeline="a")) as client:
             for case in HOLDOUT:
                 try:
                     result = await workflow(client, case, base + case.path)
@@ -84,7 +84,7 @@ async def test_independent_precision_holdout(client_for):
 async def test_sentence_and_paragraph_are_independent(client_for):
     with serve({"/manual/mercury": HTML_DOCUMENTS["/manual/mercury"]}) as (base, policy, _):
         url = base + "/manual/mercury"
-        async with client_for(create_app(policy, CatalogProvider())) as client:
+        async with client_for(create_app(policy, CatalogProvider(), pipeline="a")) as client:
             sentence = await post(client, "/inspect", url=url, query="quote sentence humidity logger circular buffer")
             paragraph = await post(client, "/inspect", url=url, query="full paragraph humidity logger circular buffer")
             exact_id = sentence.json()["outline"][0]["slice_id"]
@@ -107,7 +107,7 @@ async def test_pdf_provenance_and_no_column_contamination(client_for):
     with serve({"/circular.pdf": make_pdf(), "/other.pdf": make_pdf()}) as (base, policy, _):
         url = base + "/circular.pdf"
         query = "technicians sign change log cabinet"
-        async with client_for(create_app(policy, CatalogProvider())) as client:
+        async with client_for(create_app(policy, CatalogProvider(), pipeline="a")) as client:
             inspect = await post(client, "/inspect", url=url, query=query)
             selected = inspect.json()["outline"][0]
             assert selected["title"].startswith("p. 2 ·")
@@ -122,7 +122,7 @@ async def test_pdf_provenance_and_no_column_contamination(client_for):
 @pytest.mark.parametrize("blob", [b"this is not a PDF", b"%PDF-1.5\nBroken contents"])
 async def test_unreadable_pdfs_produce_structured_warnings(client_for, blob):
     with serve({"/unreadable.pdf": blob}) as (base, policy, _):
-        async with client_for(create_app(policy, CatalogProvider())) as client:
+        async with client_for(create_app(policy, CatalogProvider(), pipeline="a")) as client:
             response = await post(client, "/inspect", url=base + "/unreadable.pdf", query="any evidence")
             assert response.status_code == 200
             assert response.json()["outline"] == []
@@ -138,7 +138,7 @@ async def test_financial_period_headers_and_split_value_cells(client_for):
     """
     with serve({"/balance": statement}) as (base, policy, _):
         url = base + "/balance"
-        async with client_for(create_app(policy, CatalogProvider())) as client:
+        async with client_for(create_app(policy, CatalogProvider(), pipeline="a")) as client:
             inspected = await post(client, "/inspect", url=url, query="income tax payable 2025 2024")
             entry = inspected.json()["outline"][0]
             assert entry["kind"] == "table"

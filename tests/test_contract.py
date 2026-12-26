@@ -153,7 +153,7 @@ async def test_evidence_sanitization_and_utf8_bounds(client_for):
     """ + "<p>" + "é" * 6000 + "</p></main></body></html>"}
     with serve(pages) as (base, policy, _):
         url = base + "/doc"
-        async with client_for(create_app(policy, CatalogProvider())) as client:
+        async with client_for(create_app(policy, CatalogProvider(), pipeline="a")) as client:
             inspected = await post(client, "/inspect", url=url, query="plot markers labeled metres")
             outline = inspected.json()
             assert {warning["code"] for warning in outline["warnings"]} == {"injection", "partial"}

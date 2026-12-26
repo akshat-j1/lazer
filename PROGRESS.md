@@ -2,6 +2,45 @@
 
 ## Current state
 
+Official **Practice Run #6** (branch `exp/architecture-comparison`; `main` preserved untouched at **`0c7feabbc162af56a0e21b2616517c28c63da52c`**) is graded and verified on the leaderboard. **Result: `6 / 55` solved (`6×` jump from `1/55` across Runs #1–#5!), Rank `90 / 161` (`+27` spots!), board `medianTokens: 2,215` (all-task `replyTokens` P50 `2,120`).** Solved tasks spanned **five** distinct blockers (**1, 2, 3, 7, 10**), `missing_fact` dropped **`43 → 35` (−18.6%)**, `wrong_source` dropped **`6 → 4` (−33%)**, `http_403` dropped **`47 → 22` (−53%)**, `parse_partial` dropped **`65 → 24` (−63%)**, and `find` P50 dropped **`2,631 → 768 ms` (`3.4×` faster)**. **Crucially, Groq `openai/gpt-oss-20b` only executed on `7 / 230` (`3.0%`) `/inspect` calls because the free tier hit `8,000 TPM` (`llm_selector_rate_limited: 155`), spending just `$0.00318`.** Do not run additional scored runs, merge, push, purchase credits, or execute `MODE=final` without approval.
+
+## Practice Run #6 outcome (`exp/architecture-comparison`, 2026-12-26)
+
+- **Run ID:** `e8666083-13e1-4f0f-a086-b55fbced02d2` (`practice`, `graded`, `55/55`, `2m47s`, exit `0`; `practiceRuns: 6`).
+- **Config:** `LAZER_PIPELINE=b`, `LAZER_VERIFY_DISCOVERY=0`, `LAZER_DISCOVERY=exa`, `LAZER_EXA_TYPE=auto`, `LAZER_RENDER=1`, `LAZER_EXA_CONTENTS=1`, `LAZER_LLM_SELECTOR=groq`, `LAZER_GROQ_MODEL=openai/gpt-oss-20b`, `LAZER_SEC_CONTACT` scoped to `.sec.gov` only.
+- **Category scores (`6/55`):** Blocker 1: **`1/15`**, Blocker 2: **`1/9`**, Blocker 3: **`1/2`** *(first solve!)*, Blocker 4: `0/1`, Blocker 5: `0/6`, Blocker 6: `0/1`, Blocker 7: **`1/8`** *(first solve!)*, Blocker 9: `0/4`, Blocker 10: **`2/9`** *(best ever!)*.
+- **Failure breakdown:** **`35` `missing_fact`**, `7` `wrong_value` (`5` B1, `2` B7), `4` `wrong_source`, `2` `wrong_order`, `1` `missed_warning` (B4). Zero `citation_too_large`, zero `prohibited_content`, zero runner errors.
+- **Groq & hybrid telemetry:** `hybrid_pool_used: 51`, `source_url_normalized: 3`, `llm_selector_used: 7`, `llm_selector_rejected: 3`, `llm_selector_skipped: 56`, `llm_selector_blocked: 7` (private/scoped boundary enforced!), `llm_selector_rate_limited: 155`, `llm_selector_fallback: 158`. Groq usage: `10` calls, `16,105` in / `1,231` out (`med_in=1,468`, `med_ms=455 ms`), **`$0.00318`**.
+- **Pipeline telemetry:** `find 200: 78` (`501: 8`), `inspect 200: 230/235 (97.9%)`, `open 200: 232` (`idx={0: 228, 1: 3, 2: 1}` = **`98.3%` at index `0`**), `http_403: 22` (down from `47`), `parse_partial: 24` (down from `65`), `rendered_playwright: 7`, `exa_contents_fallback: 26`, `temporal_warning: 4`, `account_cookie_used: 2`, `security_quoted_preserved: 3`.
+- **Single biggest unlock for Run #7:** lifting the **`8,000 TPM`** Groq ceiling (e.g., paid Groq dev tier or second higher-TPM provider like Gemini Flash) so `155` rate-limited `/inspect` calls actually get grounded LLM selection instead of falling back to Hybrid-B!
+
+## Hybrid Pool + Selective Groq outcome (`exp/architecture-comparison`, 2026-12-26)
+
+- **10 hardest financial/table/multi-fact eval tasks:**
+  - **A (`0c7feab`):** `2/10 (20.0%)` `@0` | **B (sections):** `2/10 (20.0%)` `@0` | **C v1 (B pool):** `6/10 (60.0%)` `@0`
+  - **Hybrid + `openai/gpt-oss-20b`:** **`10/10 (100.0%)` `@0`**, `acc=9/10`, `med_in=2,258 tok`, `med_open=454 tok`, `med_ms=577 ms`, **`$0.00386`**.
+  - **Hybrid + `openai/gpt-oss-120b`:** **`10/10 (100.0%)` `@0`**, `acc=9/10`, `med_in=2,258 tok`, `med_open=485 tok`, `med_ms=604 ms`, `$0.00762` (2× cost, zero gain → keep `openai/gpt-oss-20b`).
+- **Fresh 7-source independent holdout (`HOLD-1..HOLD-8`, excl. date-less `HOLD-7`):**
+  - **A (`0c7feab`):** `3/7 (42.9%)` `@0` | **B:** `3/7 (42.9%)` `@0` | **C v1:** `3/7 (42.9%)` `@0` (`acc=2/6`)
+  - **Hybrid + `openai/gpt-oss-20b`:** **`4/7 (57.1%)` `@0`**, `acc=4/7` (**`4/4 = 100%` exact!**; `HOLD-3` flipped `False → True`), `med_in=1,980 tok`, `med_ms=610 ms`, **`$0.00172`**.
+- **Combined 17 re-evaluated tasks (`10` hard eval + `7` holdout):** **A = `5/17 (29.4%)`**, **B = `5/17 (29.4%)`**, **Hybrid + `gpt-oss-20b` = `14/17 (82.4%, +53.0 pp)`** with **`13/13 (100.0%)` exact precision on accepted Groq selections** and **`$0.00558`** total LLM spend (`< $0.03` cumulative incl. all probes/comparisons vs `$0.50` cap).
+- **Deterministic Hybrid-B alone (22 sources):** Eval `H@0=6/15`, `H@3=12/15`, **`Pool8=15/15 (100.0%)`**; Holdout `H@0=3/7`, `H@3=4/7`; `med_ms=50 ms`, `med_prompt=1,722 tok` (`max=2,329`).
+- **Version safety verified:** `apply_source_quality()` rewrites `/info/rfc<N>/` strictly to `/rfc/rfc<N>.html` and keeps explicit version-pinned URLs ahead of `/current/` or `/latest/` aliases when a query specifies a version/year.
+- **Rate-limit caveat for Run #6:** Groq free tier allows **`8,000 TPM`** (~3 calls/min at `~2,200` tok/call) and `100` req rolling window; remaining quota is ~`41` requests right now. Wait for window reset or upgrade tier before a full 55-task run if maximizing LLM coverage; otherwise the engine falls back immediately to deterministic Hybrid-B without stalling.
+
+## Architecture B + C outcome (`exp/architecture-comparison`, 2026-12-26)
+
+- **Groq model verified live:** `openai/gpt-oss-20b` (Production, `$0.17/1M` in, `$0.36/1M` out, `131K` ctx, JSON mode + reasoning). Account rate limit observed: **`8,000 TPM`**, `100` req window (`68` remaining after eval). Total Groq evaluation spend: **`$0.00640`** across eval + holdout (`< $0.015` incl. probes/diagnostics, well inside `$0.50` cap).
+- **Combined 22 real primary-source evaluation (15 eval + 7 answerable holdout; `HOLD-7` Go 1.23 lacks date in source):**
+  - **A (legacy `0c7feab`):** `@0 = 9/22 (40.9%)`, `@4 = 12/22 (54.5%)`, `47 ms` med, `$0`.
+  - **B (`simple_pipeline.py`):** `@0 = 9/22 (40.9%)`, `@3 = 16/22 (72.7%)`, **`17 ms` med (`2.8×` faster)**, `$0`.
+  - **C (`B + Groq gpt-oss-20b`):** **`@0 = 13/22 (59.1%, +18.2 pp)`**, **`@3 = 17/22 (77.3%)`**, **`11/12 (91.7%)` precision when accepted**, `~650 ms` LLM med, **`$0.00640`**.
+- **Critical insight from holdout:** Whole-table chunking in B dropped exact balance-sheet rows on `HOLD-1` (`Costco FY21`) and `HOLD-2` (`Intel FY22`) out of the top-8 pool (`inPool8=False`), whereas row-level `html_grid` in A caught `HOLD-1`. Next step before Practice Run #6: feed a **hybrid candidate pool** (B's coherent sections + A's `html_grid` rows) to C, and address Groq's `8,000 TPM` limit for 55-task concurrency.
+- **Files created:** [app/llm_selector.py](app/llm_selector.py), [app/simple_pipeline.py](app/simple_pipeline.py), [tests/test_arch_b_and_c.py](tests/test_arch_b_and_c.py).
+- **Files modified:** [app/acquisition.py](app/acquisition.py), [app/diagnostics.py](app/diagnostics.py), [app/discovery.py](app/discovery.py), [app/main.py](app/main.py), [tests/test_contract.py](tests/test_contract.py), [tests/test_long_pdf.py](tests/test_long_pdf.py), [tests/test_precise_evidence.py](tests/test_precise_evidence.py), [tests/test_workflows.py](tests/test_workflows.py), [PROGRESS.md](PROGRESS.md), [EXPERIMENTS.md](EXPERIMENTS.md).
+
+## Prior state (`main` @ `0c7feab`)
+
 Official **Practice Run #5** (Phases 0–8 complete) is graded and verified on the leaderboard. **Result: `1 / 55` solved, Rank `117 / 142`, board `medianTokens: 2,402`** (`−69%` vs Run #4's `7,806`; all-task `replyTokens` P50 **`2,001`**). Complementary bundling cut `missing_fact` **`52 → 43`**, flipped **Blocker 2** `0/9 → 1/9`, tripled `/open` median tokens **`56 → 155`**, cut `/inspect` P50 bytes **`1,878 → 660 B` (−65%)**, and kept `/inspect 200` at **`97.4%` (`0` `403`s, `0` `parse_empty`s, `0` citation-size errors)**. **Phases 0–8 ready to commit & push to `akshat-j1/lazer`. Do not run additional scored runs or `MODE=final`.**
 
 ## Practice Run #5 outcome (2026-12-26)
