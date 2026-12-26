@@ -11,8 +11,10 @@ from typing import Generic, TypeVar
 
 from .diagnostics import signal
 from .parsing import Block, Shape, Snapshot, sentence_spans
+from .planner import extract_exclusions, plan_strategy
 from .retrieval import PHRASE, STOP_WORDS, estimate_tokens, rank, terms
 from .schemas import OpenResponse, OutlineEntry, Warning
+from .temporal import extract_as_of, temporal_block_score
 
 Item = TypeVar("Item")
 
@@ -48,6 +50,7 @@ class Evidence:
     version: str
     block: Block
     warnings: tuple[Warning, ...]
+    outline_index: int = 0
 
 
 class SliceStore:
@@ -56,31 +59,37 @@ class SliceStore:
 
     def register(
         self, url: str, snapshot: Snapshot, selected: list[Block], warnings: list[Warning],
+        *, scope: str = "",
     ) -> list[OutlineEntry]:
         outline = []
-        for block in selected:
-            identity = f"{url}\n{snapshot.version}\n{block.locator}".encode()
+        for position, block in enumerate(selected):
+            identity = f"{scope}\n{url}\n{snapshot.version}\n{block.locator}".encode()
             digest = base64.urlsafe_b64encode(hashlib.sha256(identity).digest()[:16]).decode().rstrip("=")
-            self.items.put((url, digest), Evidence(
-                snapshot.date, snapshot.final_url, snapshot.version, block, tuple(warnings),
+            self.items.put((scope, url, digest), Evidence(
+                snapshot.date, snapshot.final_url, snapshot.version, block, tuple(warnings), position,
             ))
             outline.append(OutlineEntry(
                 slice_id=digest, kind=block.kind, title=outline_title(block), tokens=estimate_tokens(block.content),
             ))
         return outline
 
-    def open(self, url: str, slice_id: str) -> OpenResponse | None:
-        item = self.items.get((url, slice_id))
+    def open(self, url: str, slice_id: str, *, scope: str = "") -> tuple[OpenResponse, int] | None:
+        item = self.items.get((scope, url, slice_id))
         if item is None:
             return None
-        return OpenResponse(
-            slice_id=slice_id, kind=item.block.kind, content=item.block.content,
-            date=item.date, warnings=list(item.warnings),
+        return (
+            OpenResponse(
+                slice_id=slice_id, kind=item.block.kind, content=item.block.content,
+                date=item.date, warnings=list(item.warnings),
+            ),
+            item.outline_index,
         )
 
 
 MAX_OUTLINE_TITLE = 85
-MAX_CONTEXT_BYTES = 2400
+MAX_CONTEXT_BYTES = 2800
+MULTI_FACT_MAX_BYTES = 3400
+MULTI_FACT_CUE = re.compile(r"\b(?:and|both|compare|also|as well as|along with|give)\b", re.I)
 
 
 def outline_title(block: Block) -> str:
@@ -296,6 +305,7 @@ def _expand_prose(
 
 def _expand_table(
     index: int, blocks: tuple[Block, ...], ranked_set: list[int], query_terms: set[str],
+    *, multi_fact: bool = False,
 ) -> tuple[Block, set[int]]:
     anchor = blocks[index]
     prefix = _table_prefix(anchor.locator)
@@ -314,11 +324,13 @@ def _expand_table(
     anchor_row_text = " ".join(body_lines)
     common_terms = set(terms(" ".join(common)))
     specific_query = query_terms - common_terms - set(terms(anchor_row_text))
-    # Merge up to 2 additional matching sibling rows from the exact same table,
+    max_rows = 4 if multi_fact else 3
+    byte_cap = MULTI_FACT_MAX_BYTES if multi_fact else MAX_CONTEXT_BYTES
+    # Merge additional matching sibling rows from the exact same table,
     # keeping shared header/unit/footnote context once.
     siblings = [index]
     for other_idx in ranked_set:
-        if other_idx == index or len(siblings) >= 3:
+        if other_idx == index or len(siblings) >= max_rows:
             continue
         other = blocks[other_idx]
         if other.kind != "table" or other.page != anchor.page or _table_prefix(other.locator) != prefix:
@@ -345,7 +357,7 @@ def _expand_table(
         if not new_lines:
             continue
         add_size = len("\n".join(new_lines).encode("utf-8")) + 1
-        if size + add_size > MAX_CONTEXT_BYTES:
+        if size + add_size > byte_cap:
             continue
         extra_lines.extend(new_lines)
         seen_lines.update(new_lines)
@@ -359,14 +371,182 @@ def _expand_table(
     return replace(anchor, text=joined, locator=f"{anchor.locator}+rows[{loc_ids}]"), set(used)
 
 
-def select_blocks(query: str, blocks: tuple[Block, ...], limit: int) -> list[Block]:
+def _build_section_bundle(
+    index: int, blocks: tuple[Block, ...], budget_bytes: int,
+) -> tuple[Block, set[int]]:
+    """Strategy B: merge contiguous same-section/page blocks up to `budget_bytes`."""
+    anchor = blocks[index]
+    leaf = anchor.title.rsplit(" › ", 1)[-1]
+    lo = hi = index
+    total = len(anchor.content.encode("utf-8"))
+
+    def same_section(idx: int) -> bool:
+        other = blocks[idx]
+        if other.page != anchor.page:
+            return False
+        other_leaf = other.title.rsplit(" › ", 1)[-1]
+        return other.title == anchor.title or (bool(leaf) and other_leaf == leaf)
+
+    while hi + 1 < len(blocks) and same_section(hi + 1):
+        add = len(blocks[hi + 1].text.encode("utf-8")) + 2
+        if total + add > budget_bytes:
+            break
+        hi += 1
+        total += add
+    while lo > 0 and same_section(lo - 1):
+        add = len(blocks[lo - 1].text.encode("utf-8")) + 2
+        if total + add > budget_bytes:
+            break
+        lo -= 1
+        total += add
+
+    if lo == hi:
+        return anchor, {index}
+    used = set(range(lo, hi + 1))
+    joined = "\n\n".join(blocks[i].text for i in range(lo, hi + 1))
+    return replace(anchor, text=joined, locator=f"{anchor.locator}+sec[{lo}:{hi}]"), used
+
+
+def _build_complementary_bundle(
+    positions: list[int], blocks: tuple[Block, ...], query_terms: set[str],
+    *, budget_bytes: int, max_blocks: int = 4,
+) -> tuple[Block, set[int]]:
+    """Strategy C: greedily pair top-ranked evidence with complementary blocks
+    covering genuinely uncovered query terms, ordered in original reading order.
+    """
+    anchor_idx = positions[0]
+    anchor = blocks[anchor_idx]
+    if anchor.shape is Shape.PROSE:
+        base_block, used = _expand_prose(anchor_idx, blocks, query_terms)
+    elif anchor.kind == "table":
+        base_block, used = _expand_table(anchor_idx, blocks, positions[:16], query_terms, multi_fact=True)
+    else:
+        base_block, used = anchor, {anchor_idx}
+
+    covered_terms = set(terms(f"{base_block.title} {base_block.text}"))
+    uncovered = query_terms - covered_terms
+    total_bytes = len(base_block.content.encode("utf-8"))
+    if total_bytes >= budget_bytes:
+        return base_block, used
+
+    # Also allow adding 1 complementary continuation from the same section when the
+    # bundle is still compact (<1400 B) and the top block mentions a multi-fact pointer
+    # (e.g. a sibling table row or immediately following explanatory paragraph).
+    pool = [i for i in positions[1:18] if i not in used]
+    chosen: list[tuple[int, Block]] = [(min(used), base_block)]
+    seen_texts = {" ".join(base_block.text.split()).casefold()}
+
+    while uncovered and len(chosen) < max_blocks:
+        best_choice = None
+        best_score = 0.0
+        for rank_offset, idx in enumerate(pool):
+            if idx in used:
+                continue
+            cand = blocks[idx]
+            norm_text = " ".join(cand.text.split()).casefold()
+            if not norm_text or norm_text in seen_texts:
+                continue
+            cand_bytes = len(cand.text.encode("utf-8")) + 2
+            if total_bytes + cand_bytes > budget_bytes:
+                continue
+            cand_terms = set(terms(f"{cand.title} {cand.text}"))
+            gain = cand_terms & uncovered
+            if not gain:
+                continue
+            same_page = 1.0 if cand.page == anchor.page else 0.0
+            gain_score = len(gain) * 1.0 + 0.35 / (1 + 0.25 * rank_offset) + 0.20 * same_page
+            density = len(gain) / max(1, len(cand.text.split()))
+            gain_score += min(0.4, density * 4.0)
+            if gain_score > best_score:
+                best_score = gain_score
+                best_choice = (idx, cand, gain, cand_bytes, norm_text)
+        if best_choice is None or best_score < 1.05:
+            break
+        idx, cand, gain, cand_bytes, norm_text = best_choice
+        # Never separate a pulled-in prose rule from its immediately following exception/qualifier.
+        if cand.shape is Shape.PROSE and idx + 1 < len(blocks) and idx + 1 not in used:
+            nxt = blocks[idx + 1]
+            if (
+                nxt.shape is Shape.PROSE and nxt.page == cand.page and nxt.title == cand.title
+                and DEPENDENT.match(nxt.text.lstrip('"“'))
+            ):
+                ext_b = len(nxt.text.encode("utf-8")) + 1
+                if total_bytes + cand_bytes + ext_b <= budget_bytes:
+                    cand = replace(cand, text=f"{cand.text}\n{nxt.text}")
+                    used.add(idx + 1)
+                    cand_bytes += ext_b
+        chosen.append((idx, cand))
+        used.add(idx)
+        seen_texts.add(norm_text)
+        uncovered -= gain
+        total_bytes += cand_bytes
+
+    # If the top prose block is still compact and an immediately following same-section
+    # prose continuation shares query terms, include it so multi-part specs stay whole.
+    if anchor.shape is Shape.PROSE and len(chosen) < max_blocks and total_bytes < min(1600, budget_bytes):
+        next_idx = max(used) + 1
+        if next_idx < len(blocks) and next_idx not in used:
+            nxt = blocks[next_idx]
+            norm_nxt = " ".join(nxt.text.split()).casefold()
+            add_b = len(nxt.text.encode("utf-8")) + 2
+            same_leaf = (
+                nxt.shape is Shape.PROSE and nxt.page == anchor.page
+                and nxt.title.rsplit(" › ", 1)[-1] == anchor.title.rsplit(" › ", 1)[-1]
+            )
+            nxt_hits = set(terms(nxt.text)) & query_terms
+            if same_leaf and norm_nxt not in seen_texts and nxt_hits and total_bytes + add_b <= budget_bytes:
+                chosen.append((next_idx, nxt))
+                used.add(next_idx)
+                seen_texts.add(norm_nxt)
+                total_bytes += add_b
+
+    if len(chosen) == 1:
+        return base_block, used
+    signal("context_expanded")
+    chosen.sort(key=lambda pair: pair[0])
+    parts = []
+    for idx, blk in chosen:
+        if blk is base_block:
+            parts.append(blk.text)
+        else:
+            # Preserve section heading when combining distinct subsections.
+            leaf = blk.title.rsplit(" › ", 1)[-1][:80]
+            if leaf and leaf.casefold() not in blk.text.casefold() and leaf.casefold() not in anchor.title.casefold():
+                parts.append(f"[{leaf}]\n{blk.text}")
+            else:
+                parts.append(blk.text)
+    merged = "\n\n".join(parts)
+    if len(merged.encode("utf-8")) > min(budget_bytes + 180, 4000):
+        return base_block, {i for i in used if i == anchor_idx or blocks[i].text in base_block.text}
+    loc_ids = ",".join(str(i) for i, _ in chosen)
+    return replace(anchor, kind=anchor.kind, text=merged, locator=f"{anchor.locator}+grp[{loc_ids}]"), used
+
+
+def select_blocks(
+    query: str, blocks: tuple[Block, ...], limit: int,
+    *, bundle_mode: str = "complementary", budget_tokens: int = 600,
+) -> list[Block]:
+    strategy = plan_strategy(query)
     records = tuple((block.title, block.text) for block in blocks)
     positions = rank(query, records)
     fact = next((item for item in FACT_CUES if item.request.search(query)), None)
-    if fact:
+    as_of = extract_as_of(query)
+    exclusions = extract_exclusions(query)
+    if fact or strategy.temporal_mode or exclusions:
         normalized_query = f" {' '.join(terms(query))} "
-        scored = [(0.68 / (1 + 0.16 * pos) + fact_priority(blocks[index], fact, normalized_query), index)
-                  for pos, index in enumerate(positions)]
+        scored = []
+        for pos, index in enumerate(positions):
+            block = blocks[index]
+            base = 0.68 / (1 + 0.16 * pos)
+            if fact:
+                base += fact_priority(block, fact, normalized_query)
+            if strategy.temporal_mode:
+                base += temporal_block_score(block.text, as_of, query)
+            if exclusions:
+                low_text = f"{block.title} {block.text}".casefold()
+                if any(ex in low_text for ex in exclusions):
+                    base -= 0.45
+            scored.append((base, index))
         scored.sort(key=lambda item: -item[0])
         positions = [index for _, index in scored]
     if not positions and blocks:
@@ -382,20 +562,28 @@ def select_blocks(query: str, blocks: tuple[Block, ...], limit: int) -> list[Blo
             for index in positions[:limit]
         ]
 
+    budget_bytes = min(max(400, budget_tokens * 4), 3800)
     selected: list[Block] = []
     covered: set[int] = set()
     deduped = 0
-    for index in positions:
+    multi_fact = strategy.multi_fact or (bool(MULTI_FACT_CUE.search(query)) and len(query_terms) >= 6)
+    for pos_i, index in enumerate(positions):
         if len(selected) >= limit:
             break
         if index in covered:
             deduped += 1
             continue
         block = blocks[index]
-        if block.shape is Shape.PROSE:
+        if pos_i == 0 and bundle_mode == "complementary":
+            expanded, used = _build_complementary_bundle(
+                positions, blocks, query_terms, budget_bytes=budget_bytes,
+            )
+        elif pos_i == 0 and bundle_mode == "section":
+            expanded, used = _build_section_bundle(index, blocks, budget_bytes)
+        elif block.shape is Shape.PROSE:
             expanded, used = _expand_prose(index, blocks, query_terms)
         elif block.kind == "table":
-            expanded, used = _expand_table(index, blocks, positions[:limit * 2], query_terms)
+            expanded, used = _expand_table(index, blocks, positions[:limit * 2], query_terms, multi_fact=multi_fact)
         else:
             expanded, used = block, {index}
         selected.append(expanded)

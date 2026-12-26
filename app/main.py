@@ -14,7 +14,9 @@ from pydantic import BaseModel, ValidationError
 from starlette.exceptions import HTTPException
 from starlette.requests import ClientDisconnect
 
-from .acquisition import DestinationPolicy, Download, Fetcher
+from .acquisition import (
+    DestinationPolicy, Download, Fetcher, account_origin_matches, account_scope_key, origin_of,
+)
 from .diagnostics import CURRENT, Trace, measure, signal
 from .discovery import (
     EXPLICIT_URL, CatalogProvider, DiscoveryProvider, RankedSource, ScopedDiscoveryProvider, Search,
@@ -24,18 +26,21 @@ from .evidence import ExpiringStore, SliceStore, select_blocks
 from .parsing import Snapshot, parse
 from .pdf import MAX_PAGES
 from .pdf_index import PdfIndex, index_pdf
-from .providers import AutomaticProvider
+from .providers import AutomaticProvider, ExaContents
+from .rendering import needs_rendering, render_html
 from .retrieval import estimate_tokens
 from .schemas import (
     EngineError, ErrorInfo, ErrorResponse, FindRequest, FindResponse, InspectRequest,
     InspectResponse, OpenRequest, SearchResult, Warning,
 )
+from .security import sanitize_detail
+from .temporal import assess_document, extract_as_of
 
 RESULT_LIMIT = 64 * 1024
 EVIDENCE_LIMIT = 256 * 1024
 REQUEST_LIMIT = 32 * 1024
 REQUEST_DEADLINE = 18.0
-MAX_OUTLINE = 12
+MAX_OUTLINE = 4
 DISCOVERY_SHORTLIST = 5
 VERIFY_SECONDS = 4.0
 Result = TypeVar("Result")
@@ -46,11 +51,14 @@ class SearchEngine:
     def __init__(
         self, policy: DestinationPolicy, discovery: DiscoveryProvider, scoped: ScopedDiscoveryProvider | None,
         *, verify_discovery: bool, user_agent: str = "LazerEvidenceSearch/0.3",
+        enable_render: bool = False, exa_contents: ExaContents | None = None,
     ):
         self.policy = policy
         self.discovery = discovery
         self.scoped = scoped
         self.verify_discovery = verify_discovery
+        self.enable_render = enable_render
+        self.exa_contents = exa_contents
         self.fetcher = Fetcher(policy, user_agent=user_agent)
         self.snapshots = ExpiringStore[Snapshot](24, 300)
         self.large_pdfs = ExpiringStore[tuple[Download, PdfIndex]](6, 300)
@@ -63,6 +71,8 @@ class SearchEngine:
         await self.fetcher.close()
         if isinstance(self.discovery, AutomaticProvider):
             await self.discovery.close()
+        if self.exa_contents is not None:
+            await self.exa_contents.close()
         self.workers.shutdown(wait=False, cancel_futures=True)
 
     async def work(self, task: Callable[..., Result], *args, **kwargs) -> Result:
@@ -83,6 +93,13 @@ class SearchEngine:
         return await asyncio.shield(future)
 
     async def find(self, request: FindRequest) -> FindResponse:
+        measure(
+            has_role=int(request.role is not None),
+            has_freshness=int(request.freshness is not None),
+            has_source=int(request.source is not None),
+            has_account=int(request.account is not None),
+            query_words=len(request.query.split()),
+        )
         if request.account is not None:
             raise EngineError("unsupported", "Authorized discovery is unavailable.", 501)
         search = Search(
@@ -127,9 +144,10 @@ class SearchEngine:
 
         if verify:
             began = perf_counter()
-            observed, failed_urls = await self.verify_sources(selected[:DISCOVERY_SHORTLIST], search.query)
+            observed, failed_urls, transient_failed = await self.verify_sources(selected[:DISCOVERY_SHORTLIST], search.query)
             choices, duplicates = await self.work(
-                rerank_observed, search, selected, observed, self.policy, failed_urls=failed_urls,
+                rerank_observed, search, selected, observed, self.policy,
+                failed_urls=failed_urls, transient_failed_urls=transient_failed,
             )
             measure(verified_sources=len(observed), duplicate_sources=duplicates,
                     verification_ms=round((perf_counter() - began) * 1000, 2))
@@ -157,17 +175,20 @@ class SearchEngine:
             return False
         return True
 
-    async def verify_sources(self, candidates, query: str) -> tuple[dict[str, Snapshot], set[str]]:
+    async def verify_sources(self, candidates, query: str) -> tuple[dict[str, Snapshot], set[str], set[str]]:
         observed: dict[str, Snapshot] = {}
         failed: set[str] = set()
+        transient: set[str] = set()
 
         async def verify(url: str):
             try:
-                snapshot = await self.snapshot(url, query)
+                snapshot = await self.snapshot(url, query, allow_fallback=False)
             except EngineError as error:
                 signal("candidate_fetch_failed")
-                if error.status in {401, 403, 404, 410, 415, 504}:
+                if error.status in {401, 403, 404, 410, 415, 502, 504}:
                     failed.add(url)
+                    if error.status in {502, 504}:
+                        transient.add(url)
                 return
             except Exception:
                 signal("candidate_parse_failed")
@@ -185,29 +206,62 @@ class SearchEngine:
                         group.create_task(verify(entry.url))
         except TimeoutError:
             signal("verification_budget_exhausted")
-        return observed, failed
+        return observed, failed, transient
 
-    async def snapshot(self, url: str, query: str) -> Snapshot:
+    async def revalidate_snapshot(
+        self, url: str, existing: Snapshot, *,
+        cookie: str | None = None, allowed_origin: tuple[str, str, int] | None = None,
+    ) -> Snapshot:
+        """Revalidate a cached snapshot via ETag / Last-Modified; reuse on HTTP 304."""
+        if not (existing.etag or existing.last_modified):
+            return existing
+        download = await self.fetcher.fetch(
+            url, cookie=cookie, allowed_origin=allowed_origin,
+            etag=existing.etag, last_modified=existing.last_modified,
+        )
+        if download.not_modified:
+            return existing
+        return await self.work(parse, download, "", None)
+
+    async def snapshot(
+        self, url: str, query: str, *, allow_fallback: bool = True,
+        cookie: str | None = None, allowed_origin: tuple[str, str, int] | None = None,
+        scope: str = "",
+    ) -> Snapshot:
         key = str(self.policy.validate(url))
-        lock = self.fetch_locks[hash(key) % len(self.fetch_locks)]
-        snapshot = self.snapshots.get(key) or self.snapshots.get((key, query))
+        cache_key = (scope, key)
+        lock = self.fetch_locks[hash(cache_key) % len(self.fetch_locks)]
+        snapshot = self.snapshots.get(cache_key) or self.snapshots.get((cache_key, query))
         if snapshot is not None:
             return snapshot
         async with lock:
-            snapshot = self.snapshots.get(key) or self.snapshots.get((key, query))
+            snapshot = self.snapshots.get(cache_key) or self.snapshots.get((cache_key, query))
             if snapshot is not None:
                 return snapshot
-            indexed = self.large_pdfs.get(key)
+            download: Download | None = None
+            pdf_index: PdfIndex | None = None
+            indexed = None if scope else self.large_pdfs.get(key)
             if indexed is None:
                 try:
-                    download = await self.fetcher.fetch(url)
-                except EngineError:
+                    download = await self.fetcher.fetch(url, cookie=cookie, allowed_origin=allowed_origin)
+                except EngineError as fetch_error:
                     signal("source_fetch_failed")
-                    raise
-                pdf_index = None
+                    # Optional public-only Exa Contents fallback when direct origin refuses or times out.
+                    if (
+                        allow_fallback and scope == "" and self.exa_contents is not None
+                        and fetch_error.status in {401, 403, 504}
+                    ):
+                        extracted = await self.exa_contents.fetch_text(url)
+                        if extracted is not None:
+                            text, _title, _pub_date = extracted
+                            download = Download(url, "text/plain", "utf-8", text.encode("utf-8"))
+                            signal("exa_contents_fallback")
+                            measure(fallback_used=1, exa_contents_fallback=1)
+                    if download is None:
+                        raise
                 if download.media_type == "application/pdf":
                     pdf_index = await self.work(index_pdf, download.body, full_layout_limit=MAX_PAGES)
-                    if pdf_index is not None:
+                    if pdf_index is not None and not scope:
                         self.large_pdfs.put(key, (download, pdf_index))
             else:
                 download, pdf_index = indexed
@@ -218,25 +272,75 @@ class SearchEngine:
                 raise
             if download.media_type == "application/json":
                 signal("json_parsed")
+            # Optional lazy Playwright fallback only for empty / JS-shell HTML.
+            if allow_fallback and self.enable_render and needs_rendering(download, snapshot):
+                try:
+                    rendered = await render_html(
+                        url, self.policy, cookie=cookie, allowed_origin=allowed_origin,
+                    )
+                    rendered_snapshot = await self.work(parse, rendered, query, None)
+                    if rendered_snapshot.blocks:
+                        download, snapshot = rendered, rendered_snapshot
+                        measure(fallback_used=1, rendered_playwright=1)
+                except EngineError:
+                    pass
             if download.media_type != "application/pdf" or pdf_index is not None or not snapshot.partial:
-                self.snapshots.put(key if pdf_index is None else (key, query), snapshot)
+                self.snapshots.put(cache_key if pdf_index is None else (cache_key, query), snapshot)
             return snapshot
 
     async def inspect(self, request: InspectRequest) -> InspectResponse:
+        measure(has_account=int(request.account is not None), query_words=len(request.query.split()))
+        scope = ""
+        cookie = None
+        allowed_origin = None
         if request.account is not None:
-            signal("authorized_source_unavailable")
-            return InspectResponse(outline=[], warnings=[
-                Warning(code="login_required", detail="Authorized acquisition is unavailable."),
-            ])
-        snapshot = await self.snapshot(request.url, request.query)
+            raw_cookie = request.account.cookie.get_secret_value().strip()
+            raw_login = request.account.login_url.get_secret_value().strip()
+            raw_user = request.account.username.get_secret_value()
+            if not raw_cookie or not raw_login:
+                signal("authorized_source_unavailable")
+                return InspectResponse(outline=[], warnings=[
+                    Warning(code="login_required", detail="Authorized acquisition requires a session cookie."),
+                ])
+            if not account_origin_matches(request.url, raw_login):
+                signal("account_origin_mismatch")
+                return InspectResponse(outline=[], warnings=[
+                    Warning(code="login_required", detail="Session credentials do not match the requested origin."),
+                ])
+            cookie = raw_cookie
+            allowed_origin = origin_of(raw_login)
+            scope = account_scope_key(raw_login, raw_user, raw_cookie)
+            measure(account_session_used=1)
+        try:
+            snapshot = await self.snapshot(
+                request.url, request.query, cookie=cookie, allowed_origin=allowed_origin, scope=scope,
+            )
+        except EngineError as error:
+            if request.account is not None and error.status == 403:
+                signal("authorized_source_unavailable")
+                return InspectResponse(outline=[], warnings=[
+                    Warning(code="login_required", detail="Authorized session was rejected by the source."),
+                ])
+            raise
         warnings = []
         if snapshot.injection:
             signal("injection")
             warnings.append(Warning(code="injection", detail="A suspicious text block was omitted."))
+        if snapshot.quoted_preserved:
+            signal("security_quoted_preserved")
         if snapshot.partial:
             signal("parse_partial")
             detail = snapshot.pdf_coverage.detail() if snapshot.pdf_coverage else "Some source content could not be represented."
-            warnings.append(Warning(code="partial", detail=detail))
+            warnings.append(Warning(code="partial", detail=sanitize_detail(detail)))
+        if snapshot.blocks:
+            sample_text = "\n".join(b.text for b in snapshot.blocks[:8])
+            assessment = assess_document(
+                sample_text, snapshot.document_title,
+                published=snapshot.date, as_of=extract_as_of(request.query),
+            )
+            if assessment.warning:
+                signal("temporal_warning")
+                warnings.append(Warning(code="outdated", detail=sanitize_detail(assessment.warning)))
         if snapshot.pdf_coverage:
             coverage = snapshot.pdf_coverage
             measure(pdf_total_pages=coverage.total, pdf_screened_pages=coverage.scanned, pdf_layout_pages=coverage.laid_out)
@@ -247,17 +351,29 @@ class SearchEngine:
         if not selected:
             signal("missing_evidence")
         measure(parsed_blocks=len(snapshot.blocks), outline_slices=len(selected))
-        return InspectResponse(outline=self.slices.register(request.url, snapshot, selected, warnings), warnings=warnings)
+        return InspectResponse(
+            outline=self.slices.register(request.url, snapshot, selected, warnings, scope=scope),
+            warnings=warnings,
+        )
 
     async def open(self, request: OpenRequest):
+        measure(has_account=int(request.account is not None))
+        scope = ""
         if request.account is not None:
-            raise EngineError("blocked", "Authorized acquisition is unavailable.", 403)
+            raw_cookie = request.account.cookie.get_secret_value().strip()
+            raw_login = request.account.login_url.get_secret_value().strip()
+            raw_user = request.account.username.get_secret_value()
+            if not raw_cookie or not raw_login or not account_origin_matches(request.url, raw_login):
+                signal("account_origin_mismatch")
+                raise EngineError("blocked", "Authorized session does not match this origin.", 403)
+            scope = account_scope_key(raw_login, raw_user, raw_cookie)
         self.policy.validate(request.url)
-        evidence = self.slices.open(request.url, request.slice_id)
-        if evidence is None:
+        opened = self.slices.open(request.url, request.slice_id, scope=scope)
+        if opened is None:
             signal("missing_evidence")
             raise EngineError("not_found", "No such slice for this URL.", 404)
-        measure(evidence_tokens_estimate=estimate_tokens(evidence.content))
+        evidence, outline_index = opened
+        measure(evidence_tokens_estimate=estimate_tokens(evidence.content), opened_outline_index=outline_index)
         return evidence
 
 
@@ -302,6 +418,8 @@ def create_app(
     deadline: float = REQUEST_DEADLINE,
     verify_discovery: bool = False,
     user_agent: str = "LazerEvidenceSearch/0.3",
+    enable_render: bool = False,
+    exa_contents: ExaContents | None = None,
 ) -> FastAPI:
     if scoped is not None and policy.public_web:
         raise ValueError("Use an isolated destination policy for a scoped search provider")
@@ -310,6 +428,7 @@ def create_app(
     async def lifespan(application):
         application.state.engine = SearchEngine(
             policy, discovery, scoped, verify_discovery=verify_discovery, user_agent=user_agent,
+            enable_render=enable_render, exa_contents=exa_contents,
         )
         try:
             yield
@@ -386,9 +505,16 @@ def from_environment() -> FastAPI:
     if not contact or not contact.isascii() or any(ord(ch) < 32 or ord(ch) == 127 for ch in contact):
         raise ValueError("LAZER_PROVIDER_CONTACT must be printable ASCII")
     user_agent = f"LazerEvidenceSearch/0.3 (+{contact[:180]})"
+    enable_render = os.getenv("LAZER_RENDER") == "1"
+    exa_key_global = os.getenv("EXA_API_KEY", "").strip()
+    exa_contents = (
+        ExaContents(exa_key_global, contact=contact)
+        if os.getenv("LAZER_EXA_CONTENTS") == "1" and exa_key_global
+        else None
+    )
     if mode in {"public", "searxng", "mwmbl", "exa"}:
         endpoint = os.getenv("LAZER_SEARXNG_URL") if mode in {"public", "searxng"} else None
-        exa_key = os.getenv("EXA_API_KEY", "").strip() if mode == "exa" else None
+        exa_key = exa_key_global if mode == "exa" else None
         if mode == "searxng" and not endpoint:
             raise ValueError("LAZER_SEARXNG_URL is required for SearXNG discovery")
         if mode == "exa" and not exa_key:
@@ -402,6 +528,10 @@ def from_environment() -> FastAPI:
         return create_app(
             DestinationPolicy(public_hosts=hosts, public_web=True), discovery,
             verify_discovery=True, user_agent=user_agent,
+            enable_render=enable_render, exa_contents=exa_contents,
         )
     discovery = CatalogProvider.load(Path(catalog)) if mode == "catalog" and catalog else CatalogProvider()
-    return create_app(DestinationPolicy(public_hosts=hosts), discovery, user_agent=user_agent)
+    return create_app(
+        DestinationPolicy(public_hosts=hosts), discovery, user_agent=user_agent,
+        enable_render=enable_render, exa_contents=exa_contents,
+    )

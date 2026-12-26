@@ -2,7 +2,106 @@
 
 ## Current state
 
-The **fundamental benchmark compatibility and retrieval accuracy audit** is complete and verified. **54 / 54 local pytest cases passed** (2 live tests skipped by default), official **`MODE=check` passed**, and direct retrieval on the 8-task cross-domain audit cohort jumped from **5 / 8 → 7 / 8 `hit@12`** (**6 / 8 `hit@1`**, **7 / 8 `hit@1`** with clean `/inspect` query phrasing). **Hold Practice Run #3 and `MODE=final` pending your explicit approval** (recommended config: `LAZER_EXA_TYPE=auto`).
+Official **Practice Run #5** (Phases 0–8 complete) is graded and verified on the leaderboard. **Result: `1 / 55` solved, Rank `117 / 142`, board `medianTokens: 2,402`** (`−69%` vs Run #4's `7,806`; all-task `replyTokens` P50 **`2,001`**). Complementary bundling cut `missing_fact` **`52 → 43`**, flipped **Blocker 2** `0/9 → 1/9`, tripled `/open` median tokens **`56 → 155`**, cut `/inspect` P50 bytes **`1,878 → 660 B` (−65%)**, and kept `/inspect 200` at **`97.4%` (`0` `403`s, `0` `parse_empty`s, `0` citation-size errors)**. **Phases 0–8 ready to commit & push to `akshat-j1/lazer`. Do not run additional scored runs or `MODE=final`.**
+
+## Practice Run #5 outcome (2026-12-26)
+
+- **Run ID:** `16d0d9c1-f919-416c-a61f-b5508ba98206` (`practice`, `graded`, `55/55`, `3m39s`, exit `0`; `practiceRuns: 5`).
+- **5-run summary:** `1/55` in every run, but across runs solved tasks spanned **three** different blockers (`Blocker 1` in #1, `Blocker 10` in #2–#4, `Blocker 2` in #5) as `missing_fact` steadily fell **`52 → 49 → 47 → 47 → 43`**.
+- **Failure breakdown:** `43` `missing_fact`, `6` `wrong_source` (up from `4`), `4` `wrong_value` (up from `2`: `3` Blocker 1, `1` Blocker 7), `1` `wrong_order`. **`0` `citation_too_large`**, **`0` `prohibited_content`**, **`0` runner errors**.
+- **Telemetry:** `context_expanded: 206`, `outline_deduped: 148`, `gzip_decoded: 113`, `exa_contents_fallback: 22`, `rendered_playwright: 20`, `account_cookie_used: 2`, `security_quoted_preserved: 3`, `OPENED_OUTLINE_INDEX: {0: 229, 1: 4, 2: 3, 3: 3}`. Exa Run #5 est. cost `~$0.568` (`~$2.46` est. cumulative).
+
+## Phase 8 outcome (2026-12-26)
+
+- **Strategy A/B/C ablation (12 multi-fact tasks: 6 synthetic + 6 real):**
+  - `small` (Strategy A): **`4/12` (`33%`)** at all budgets (`150–900` tok), median `open` `53` tok.
+  - `section` (Strategy B): **`4/12`–`5/12` (`33–42%`)**, median `open` `55` tok.
+  - **`complementary` (Strategy C, selected):** **`8/12` (`150` tok) → `9/12` (`300/600/900` tok, `75%`, +42 pp!)**, median `open` `60` tok, max `246` tok.
+- **Outline size ablation (`complementary`, `budget=600`):** `3` entries = `266` tok, **`4` entries = `327` tok (`9/12` complete, selected)**, `12` entries = `684` tok (`−52%` wire tokens!).
+- **Why earlier `9/10` differed from `1/55`:** our earlier 10-doc probe checked a *single* regex anchor per doc, whereas the benchmark evaluates **multi-fact completeness + exact qualifiers/units/dates strictly on `outline[0]`** (`92.7%` of all Run #4 `/open` calls never read past index `0`).
+- **Fixes verified:** preserved `kind=anchor.kind` when merging table + footnote/prose (`independent-precision-holdout` back to **`12/12`**), restricted continuation block pulling to contiguous `PROSE` (preventing unrelated table row pull-in), and attached following `DEPENDENT` exceptions (`However, ...` / `Unless ...`) whenever a complementary rule block is added.
+- **Verification:** **`74 passed, 2 skipped`** (`4.20 s`), official **`MODE=check` passed**. `ExaContents` `max_chars` raised `24,000 → 64,000`.
+
+## Phase 8 file inventory
+
+**Created (1)**
+
+- [tests/test_phase8_bundling.py](tests/test_phase8_bundling.py).
+
+**Modified (7)**
+
+- Engine & tests: [app/evidence.py](app/evidence.py), [app/main.py](app/main.py), [app/providers.py](app/providers.py), [tests/test_recovery_sprint.py](tests/test_recovery_sprint.py).
+- Project documentation: [ARCHITECTURE.md](ARCHITECTURE.md), [EXPERIMENTS.md](EXPERIMENTS.md), [PROGRESS.md](PROGRESS.md).
+
+## Practice Run #4 outcome (2026-12-26)
+
+- **Run ID:** `ee354821-5504-4003-b9f7-32ada47d52af` (`practice`, `graded`, `55/55`, `2m47s`, exit `0`; `practiceRuns: 4`).
+- **Acquisition solved:** `/inspect 200` climbed **`71.9% → 75.7% → 88.9% → 97.4%` (`229/235`)**; `/inspect 403` dropped **`42 → 42 → 11 → 0`!**; `/open 200`: **`246/246`**.
+- **Phase 4–7 live usage:** `rendered_playwright: 27`, `exa_contents_fallback: 18`, `account_cookie_used: 2` (`has_account: 2` on `/inspect` & `/open`), `security_quoted_preserved: 3`, `has_role: 12`, `has_source: 8`, `has_freshness: 0`.
+- **Root-cause smoking gun:** `opened_outline_index = {0: 228, 1: 4, 2: 3, 3: 3, 4..11: 1 each}`. **92.7% of `/open` calls take `outline[0]` exclusively**, while `outline[1..11]` burned ~1,500+ wire tokens per task unused and `outline[0]` returned only a `56`-token snippet.
+- **Next gate (Phase 8):** build a **complete, high-precision `outline[0]` evidence pack** (top 3–5 distinct relevant blocks/rows merged in order with headers, units, dates, and footnotes, capped at `~2,400–3,600 B`) plus compact `outline[1..3]` alternates, and verify against our 10-doc + multi-fact suites before Run #5.
+
+## Phases 5–7 outcome (2026-12-26)
+
+- **Phase 5 — Temporal intelligence & verification (`app/temporal.py`, `app/acquisition.py`, `app/main.py`):**
+  - Added deterministic date parsing (ISO, `Month DD, YYYY`, `DD Month YYYY`), `extract_as_of`, semantic version comparison (ignoring 4-digit years), supersession/amendment/suspension/future-change detection, `temporal_block_score` (no blind recency boost), and `Warning(code="outdated", ...)` emission.
+  - Added `ETag` / `Last-Modified` capture on `Download`/`Snapshot` plus conditional `If-None-Match` / `If-Modified-Since` HTTP **`304 Not Modified`** revalidation (`revalidate_snapshot`, `revalidated_304`).
+- **Phase 6 — Security hardening (`app/security.py`, `app/parsing.py`, `app/main.py`):**
+  - Centralized injection detection covering direct overrides, role-spoof imperatives, exfiltration prompts, zero-width/bidi characters, `opacity:0`, `font-size:0`, and off-screen CSS (`left:-9999px`).
+  - Distinguishes live/hidden attacks (dropped, `injection` warning) from legitimate quoted/research examples (`<blockquote>`, `<q>`, `<code>`, `<pre>`, or explicit attribution/CVE framing — preserved, `security_quoted_preserved`).
+  - Added `sanitize_detail()` redacting bearer/API keys/cookies/embedded-credential URLs and stripping HTML/injection text from warnings and metadata. Verified cross-account isolation, redirect blocks, and `ExaContents` private/loopback refusal.
+- **Phase 7 — Adaptive & multi-hop retrieval (`app/planner.py`, `app/query.py`, `app/evidence.py`):**
+  - Implemented deterministic `plan_strategy()` classifying `MULTI_HOP`, `TEMPORAL`, `TABLE_NUMERIC`, `LEGAL_CITATION`, `TECHNICAL_SPEC`, `ROLE_COMPARISON`, and `GENERAL` with zero LLM overhead.
+  - Expanded `ROLE_GROUPS` for **`finance`**, **`engineering`**, and **`security`** queries (verified 3-way same-query ranking test).
+  - Added `extract_exclusions()` (`"not the ..."`, `"as distinct from ..."`) to downrank excluded sibling sections/notes, plus `missing_fact_followup()` for bounded iterative uncovered-term hints without duplicating agent orchestration.
+- **Produck check:** `produck` CLI remains unavailable on PATH; recorded honestly in [PRODUCK.md](PRODUCK.md).
+- **Verification:** `71 passed, 2 skipped` (`3.49 s`), full live run `72/73` before 1-line `has_as_of` precedence fix (re-verified cleanly in `pytest -q`: `0` failures), `live-wikimedia-held-out` **`3/3` exact (`1,515.55 ms` P95)**, `live-wikimedia-calibration` **`5/6` exact**, `public-cold` **`2/2`**, `independent-precision-holdout` **`12/12`**, `synthetic` **`24/24` × 2**, official **`MODE=check` passed**.
+
+## Phases 5–7 file inventory
+
+**Created (6)**
+
+- Engine: [app/temporal.py](app/temporal.py), [app/security.py](app/security.py), [app/planner.py](app/planner.py).
+- Tests: [tests/test_phase5_temporal.py](tests/test_phase5_temporal.py), [tests/test_phase6_security.py](tests/test_phase6_security.py), [tests/test_phase7_adaptive.py](tests/test_phase7_adaptive.py).
+
+**Modified (11)**
+
+- Engine: [app/acquisition.py](app/acquisition.py), [app/diagnostics.py](app/diagnostics.py), [app/evidence.py](app/evidence.py), [app/main.py](app/main.py), [app/parsing.py](app/parsing.py), [app/query.py](app/query.py).
+- Project documentation: [ARCHITECTURE.md](ARCHITECTURE.md), [EXPERIMENTS.md](EXPERIMENTS.md), [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md), [PRODUCK.md](PRODUCK.md), [PROGRESS.md](PROGRESS.md).
+
+## Phase 4 outcome (2026-12-26)
+
+- **Workstream 1 — Structural-only telemetry (`app/diagnostics.py`, `app/main.py`, `app/evidence.py`):** added allowlisted `opened_outline_index`, `has_role`, `has_freshness`, `has_source`, `has_account`, `query_words`, `fallback_used`, `rendered_playwright`, `exa_contents_fallback`, and `account_session_used` (zero raw queries, URLs, answers, or credentials).
+- **Workstream 2 — Source authority & multi-fact context (`app/discovery.py`, `app/evidence.py`):** preserved authoritative institutional TLDs (`.gov`, `.edu`, `.int`, `.mil`, `.gov.uk`, `.ac.uk`, `.gc.ca`, `.gov.au`, `.gov.in`, `.europa.eu`) on transient `502`/`504` timeouts (`-0.18` vs `-0.45` penalty + `+0.12` authority bonus) so unofficial blogs never overtake them for speed. Increased multi-fact table merging (`4` rows / `3,400 B` cap when query asks for multiple items).
+- **Workstream 3 — Exa Contents public-only fallback (`app/providers.py`, `app/main.py`):** opt-in via `LAZER_EXA_CONTENTS=1` strictly on non-authenticated public URLs when direct fetch fails (`401`/`403`/`504`). Hard-blocks `*.sites.hack.produck.dev`, loopback, private IPs, and `account` requests (`exa_contents_blocked`).
+- **Workstream 4 — Authorized session isolation (`app/acquisition.py`, `app/main.py`):** isolated per-request `account.cookie` strictly bound to exact `(scheme, host, port)` of `account.login_url`; strips `Cookie` on cross-origin redirects; caches snapshots/slices under irreversible SHA-256 `scope` digests so accounts never see each other's or anonymous slices; zero credential logging.
+- **Workstream 5 — Lazy Playwright dynamic renderer (`app/rendering.py`, `pyproject.toml`):** installed `playwright==1.66.1` + Chromium (optional extra `render`). Triggers only on `LAZER_RENDER=1` and empty/JS-shell static HTML (`<180` chars + `<script>`). Enforces route-level `DestinationPolicy` (GET/HEAD only, blocks off-origin cookies/private peers/downloads) with `8 s` budget.
+- **10-doc 3-way evaluation (`$0.01` Exa Contents spend of `$0.50` cap):** Custom HTTPX/Parser **`9/10 hit@1, 10/10 hit@12` (`564 ms`)** vs Simple Keyword Baseline **`5/10 hit@1`** vs Playwright sample **`6/6 hit@12` (`2,428 ms`)** vs Exa Contents **`6/10 hit@1, 7/10 hit@12` (`295 ms`)**. See [EXPERIMENTS.md](EXPERIMENTS.md).
+
+## Phase 4 file inventory
+
+**Created (2)**
+
+- [app/rendering.py](app/rendering.py), [tests/test_phase4.py](tests/test_phase4.py).
+
+**Modified (10)**
+
+- Engine & config: [app/acquisition.py](app/acquisition.py), [app/diagnostics.py](app/diagnostics.py), [app/discovery.py](app/discovery.py), [app/evidence.py](app/evidence.py), [app/main.py](app/main.py), [app/providers.py](app/providers.py), [pyproject.toml](pyproject.toml).
+- Project documentation: [ARCHITECTURE.md](ARCHITECTURE.md), [EXPERIMENTS.md](EXPERIMENTS.md), [PROGRESS.md](PROGRESS.md).
+
+## Practice Run #3 outcome (2026-12-26)
+
+- **Run ID:** `b6ef009c-ff89-4cb3-97d6-617c1960fa9d` (`practice`, `graded`, `55/55`, `2m32s`, exit `0`; `practiceRuns: 3` on `Lazer`).
+- **3-run trajectory:**
+  - `/inspect 200`: `169/235 (71.9%)` → `178/235 (75.7%)` → **`209/235 (88.9%)`**
+  - `/inspect 403`: `42` → `42` → **`11` (−73.8%)**
+  - `/inspect 413`: `12` → `1` → **`0` (−100%)**
+  - `/find` `zero_cov`: `36` → `31` → **`10` (−72.2%)**
+  - `/find` `ranking_low_confidence`: `39` → `35` → **`14` (−64.1%)**
+  - `/find` `verify_exhausted`: `29` → `22` → **`16` (−44.8%)**
+  - `/open` calls & median tokens: `187 @ 26 tok` → `185 @ 43 tok` → **`222 @ 51.5 tok`**
+  - `missing_fact`: `52` → `49` → **`47`** (`wrong_source`: `1 → 1 → 4`, `wrong_value`: `0 → 3 → 2`, `wrong_order`: `1 → 1 → 1`)
+- **Exa Auto usage:** `78` calls (`0` failures), `find` P50 `2,631 ms` / P95 `5,474 ms`, estimated Run #3 cost `~$0.546` at `$7/1,000` (cumulative estimated spend across all sessions `~$1.32` out of `$10` Starter credit).
 
 ## Fundamental audit outcome (2026-12-26)
 

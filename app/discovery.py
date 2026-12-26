@@ -162,9 +162,23 @@ def subject_match(normalized_query: str, title: str) -> float:
     return 0.0
 
 
+AUTHORITATIVE_SUFFIXES = (
+    ".gov", ".edu", ".int", ".mil", ".gov.uk", ".ac.uk", ".gc.ca", ".gov.au", ".gov.in", ".europa.eu",
+)
+
+
+def is_authoritative_host(url: str) -> bool:
+    try:
+        host = (httpx.URL(url).host or "").rstrip(".").casefold()
+    except httpx.InvalidURL:
+        return False
+    return host.endswith(AUTHORITATIVE_SUFFIXES)
+
+
 def rerank_observed(
     search: Search, selected: list[tuple[Candidate, str]], observed: dict[str, "Snapshot"],
     policy: DestinationPolicy, *, failed_urls: set[str] | frozenset[str] = frozenset(),
+    transient_failed_urls: set[str] | frozenset[str] = frozenset(),
 ) -> tuple[list[RankedSource], int]:
     from hashlib import sha256
 
@@ -206,7 +220,7 @@ def rerank_observed(
         normalized = " ".join(terms(" ".join(block.text for block in snap.blocks[:16])[:5600]))
         signature = sha256(normalized.encode()).hexdigest() if len(normalized) >= 180 else ""
         explicit_original = canonical is not None and canonical == final and own_url == final
-        institutional = httpx.URL(final).host.endswith((".gov", ".edu", ".gov.uk", ".ac.uk"))
+        institutional = is_authoritative_host(final)
         corpus = " " + " ".join(terms(f"{title} {body}")) + " "
         entity_hits = sum(f" {' '.join(terms(entity))} " in corpus for entity in plan.entities)
         identifiers = identifiers_in_text(title)
@@ -266,12 +280,23 @@ def rerank_observed(
             title_mismatch = bool(requested_ids and title_ids and not (requested_ids & title_ids))
             title_years = set(YEAR.findall(candidate.title))
             title_wrong_year = bool(plan.years and title_years and not (plan.years & title_years))
+            auth_host = is_authoritative_host(candidate.url)
+            auth_bonus = 0.12 if auth_host else 0.0
             if candidate.url in failed_urls:
-                # An explicit fetch failure (403/404/415/504) during shortlist verification
-                # should let an accessible primary/mirror copy rank ahead of it.
-                score = prior_anchor - 0.45 - 0.55 * title_mismatch - 0.55 * title_wrong_year
+                # Preserve authoritative institutional hosts on transient timeouts so
+                # unofficial mirrors/blogs do not overtake them purely for speed.
+                if auth_host and candidate.url in transient_failed_urls:
+                    penalty = 0.18
+                    note = "Authoritative source timed out during verification."
+                    trust = 0.62
+                else:
+                    penalty = 0.45
+                    note = "Metadata match; origin access was unavailable."
+                score = prior_anchor + auth_bonus - penalty - 0.55 * title_mismatch - 0.55 * title_wrong_year
             else:
-                score = prior_anchor + neutral_boost - 0.55 * title_mismatch - 0.55 * title_wrong_year
+                score = prior_anchor + auth_bonus + neutral_boost - 0.55 * title_mismatch - 0.55 * title_wrong_year
+                if auth_host:
+                    trust = 0.65
         score += 0.45 * subject_match(normalized_query, selected[index][0].title)
         if note == "Explicit source URL." or selected[index][1] == "Explicit source URL.":
             score += 3

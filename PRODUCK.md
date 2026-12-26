@@ -37,3 +37,7 @@ The directory search again returned no Produck plugin, and no `produck` executab
 ## Phase 3 availability check
 
 No `produck` executable was found on the active shell PATH. The scope of the open-index tests was ordinary public search and local fixture execution. No paired workflow or Produck build-trace verification was available for this phase.
+
+## Phase 7 availability check
+
+Rechecked `which produck` on 2026-12-26: `produck` is still not installed on the active shell PATH. No paired workflow or replay could be invoked; verification used local pytest suites, live public probes, and the official `MODE=check` runner.

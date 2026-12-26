@@ -46,12 +46,19 @@ ALLOWED_SIGNALS = frozenset(signal_name for signal_name, _ in SIGNAL_CLASS) | {
     "provider_rate_limited", "http_403", "http_404", "http_413", "http_415", "http_502",
     "http_504", "gzip_decoded", "json_parsed", "context_expanded", "outline_deduped",
     "retry_attempted", "retry_succeeded", "injection", "origin_denied", "policy_blocked",
+    "rendered_playwright", "render_unavailable", "render_failed",
+    "exa_contents_fallback", "exa_contents_blocked",
+    "account_cookie_used", "account_origin_mismatch", "source_authority_preserved",
+    "revalidated_304", "temporal_warning", "security_quoted_preserved",
 }
 ALLOWED_MEASURES = frozenset({
     "discovery_ms", "provider_candidates", "admissible_candidates", "verified_sources",
     "duplicate_sources", "verification_ms", "top_evidence_coverage", "results", "parsed_blocks",
     "outline_slices", "pdf_total_pages", "pdf_screened_pages", "pdf_layout_pages",
     "evidence_tokens_estimate", "provider_calls", "provider_failures", "query_variants",
+    "opened_outline_index", "has_role", "has_freshness", "has_source", "has_account",
+    "query_words", "fallback_used", "rendered_playwright", "exa_contents_fallback",
+    "account_session_used",
 })
 
 

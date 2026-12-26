@@ -184,7 +184,7 @@ def test_compact_outline_limit_and_informative_previews():
     ).encode("utf-8")
     snap = parse(Download("https://docs.example/parts", "text/html", None, html))
     selected = select_blocks("measurement parameter alpha volts", snap.blocks, MAX_OUTLINE)
-    assert len(selected) <= MAX_OUTLINE == 12
+    assert len(selected) <= MAX_OUTLINE == 4
     for block in selected:
         title = outline_title(block)
         assert len(title) <= MAX_OUTLINE_TITLE

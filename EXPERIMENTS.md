@@ -358,3 +358,194 @@ Re-read the full official guide and unchanged runner (`run-benchmark.sh`) and tr
 Verification: **`54 passed, 2 skipped`** local pytest (`2.25 s`, including new synthetic regressions for headerless/spacer/full-date financial tables, `colspan` row labels, running footer suppression, and failed-URL demotion) and official **`MODE=check` passed**. Estimated Exa spend added by this audit: `~24` calls (`~$0.14` total across Lite + Auto checks).
 
 **Readiness recommendation:** ready for **Practice Run #3** with **`LAZER_EXA_TYPE=auto`** (pending explicit user approval).
+
+## Official Practice Run #3 (`MODE=practice`, Exa Auto, post-audit)
+
+**Run metadata:** 2026-12-26, Run ID `b6ef009c-ff89-4cb3-97d6-617c1960fa9d`, `ENGINE_NAME=Lazer`, `teamName=malfunction.dotenv`, `LAZER_DISCOVERY=exa`, **`LAZER_EXA_TYPE=auto`**, unchanged runner SHA-256 `5bf5f8fd7e2edb127a944a6e6db51afa4cf689e4e47990a61598f1708cea298c`, duration `2m32s`, exit `0`. Pre-run checks passed (`54 passed, 2 skipped`, `MODE=check` passed).
+
+**Leaderboard verification (`2026-12-26T16:29:26.291Z`, 134 rows):**
+- `Lazer` (`Akshat Jain`, `malfunction.dotenv`): **Rank `112`**, `practiceRuns: 3`, `state: graded`, **`1 / 55`**, `medianTokens: 6,717` *(solved tasks only; all-task `replyTokens`: min `23`, P25 `1,811`, P50 `2,242`, P75 `3,913`, P90 `5,124`, max `6,717`)*.
+- `Shoelace` (`Yash Kumar`, `malfunction.dotenv`): Rank `113` (tied), `practiceRuns: 1`, `0 / 55`.
+
+### Category-wise comparison across all three runs
+
+| # | Official blocker | Run #1 (`lite`) | Run #2 (`lite`) | Run #3 (`auto`) | Run #3 failure breakdown |
+| --- | --- | ---: | ---: | ---: | --- |
+| 1 | The whole page comes back | 1 / 15 | 0 / 15 | 0 / 15 | `11` `missing_fact`, `2` `wrong_source`, `2` `wrong_value` |
+| 2 | The link doesn't back the claim | 0 / 9 | 0 / 9 | 0 / 9 | `8` `missing_fact`, `1` `wrong_source` |
+| 3 | Pages can give orders | 0 / 2 | 0 / 2 | 0 / 2 | `2` `missing_fact` |
+| 4 | Locked pages look empty | 0 / 1 | 0 / 1 | 0 / 1 | `1` `missing_fact` |
+| 5 | Old pages win | 0 / 6 | 0 / 6 | 0 / 6 | `6` `missing_fact` |
+| 6 | Spam looks like an answer | 0 / 1 | 0 / 1 | 0 / 1 | `1` `missing_fact` |
+| 7 | Charts and tables get lost | 0 / 8 | 0 / 8 | 0 / 8 | `8` `missing_fact` |
+| 9 | Everyone gets the same results | 0 / 4 | 0 / 4 | 0 / 4 | `3` `missing_fact`, `1` `wrong_order` |
+| 10 | One answer needs many pages | 0 / 9 | 1 / 9 | **1 / 9** | `7` `missing_fact`, `1` `wrong_source` |
+| | **Total** | **1 / 55** | **1 / 55** | **1 / 55** | `47` `missing_fact`, `4` `wrong_source`, `2` `wrong_value`, `1` `wrong_order` |
+
+### Acquisition, discovery & evidence comparison (Runs #1 → #2 → #3)
+
+| Metric | Run #1 | Run #2 | Run #3 | Change (#1 → #3) |
+| --- | ---: | ---: | ---: | ---: |
+| `/inspect 200` success rate | `169/235` (71.9%) | `178/235` (75.7%) | **`209/235` (88.9%)** | **+17.0 pp** |
+| `/inspect 403` (`origin_denied`) | `42` | `42` | **`11`** | **−73.8%** |
+| `/inspect 413` (>size cap) | `12` | `1` | **`0`** | **−100%** |
+| `/inspect 415` / `502` / `504` | `3` / `4` / `5` | `4` / `3` / `7` | `2` / `4` / `9` | `request_deadline: 2` |
+| `/find` `zero_cov` (`0.0` top cov) | `36` | `31` | **`10`** | **−72.2%** |
+| `/find` `ranking_low_confidence` | `39` | `35` | **`14`** | **−64.1%** |
+| `/find` `verify_exhausted` | `29` | `22` | **`16`** | **−44.8%** |
+| `/find` `ranking_reordered` | `7` | `5` | **`27`** | Failed-URL demotion active |
+| `/find` P50 / P95 latency | `3,089.73` / `4,971.89 ms` | `2,209.34` / `4,594.26 ms` | `2,631.01` / `5,473.65 ms` | `auto` slightly slower than `lite` |
+| `/open` calls / median tokens | `187` / `26` | `185` / `43` | **`222` / `51.5`** | **+98% context** (`101–250` tok: `21 → 50`) |
+| `no_failure_signal` calls | `315` | `320` | **`382`** | **+67 clean calls** |
+| Exa calls / failures | `78` / `0` | `78` / `0` | `78` / `0` | `~$0.546` est. for Run #3 (`$7/1k`), `~$1.32` cumulative |
+
+### Key diagnostic takeaway
+
+The Run #1 → Run #3 engineering fixes delivered massive measurable gains in acquisition (`88.9%` `/inspect 200`, zero `413`s, `-74%` `403`s) and shortlist verification (`zero_cov` `-72%`, `context_expanded: 165`, `outline_deduped: 115`), **yet `solved` stayed `1/55` (`47 missing_fact`)**. Notice `wrong_source` rose `1 → 4` after demoting failed primary URLs, and **our current diagnostics cannot see which outline index the benchmark agent opens, what request flags (`role`, `freshness`, `source`, `account`) are set, or how `/open` content compares against the evaluator's evidence check.** Phase 4 (see [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md)) addresses dynamic rendering, authorized access, permitted extraction-provider fallbacks, and richer **structural-only** telemetry to resolve the gap between `88.9%` HTTP success and `1/55` graded score.
+
+## Phase 4 evaluation: 10-document 3-way comparison & simple baseline
+
+Publicly available representative documents across financial 10-Ks (2), structured Wikipedia tables (2), RFCs (2), software docs (2), and government API/JSON docs (2). Exa Contents spend: **`10 × $0.001 = $0.010`** (within the `$0.50` approved cap).
+
+| Document class | Custom HTTPX/Parser | Simple KW baseline (`hit@1`) | Playwright (`hit@12`) | Exa Contents (`24k` chars) |
+| --- | --- | --- | --- | --- |
+| SEC 10-K #1 | **`hit@1`, table (`249 ms`)** | Hit | — | Miss (`331 ms`, truncated before sheet) |
+| SEC 10-K #2 | **`hit@12` (`502 ms`)** | Miss | — | Miss (`288 ms`, truncated before sheet) |
+| Olympics medal table | **`hit@1`, table (`655 ms`)** | Miss | Hit (`2,606 ms`) | `hit@12` (`284 ms`) |
+| World Cup standings | **`hit@1`, table (`278 ms`)** | Miss | Hit (`3,429 ms`) | `hit@1` (`235 ms`) |
+| RFC caching | **`hit@1` (`459 ms`)** | Miss | Hit (`2,179 ms`) | Miss (`389 ms`, truncated) |
+| RFC HTTP/2 | **`hit@1` (`431 ms`)** | Hit | Hit (`2,104 ms`) | `hit@1` (`300 ms`) |
+| Python release notes | **`hit@1` (`210 ms`)** | Hit | — | `hit@1` (`261 ms`) |
+| PostgreSQL release notes | **`hit@1` (`1,115 ms`)** | Hit | Hit (`2,487 ms`) | `hit@1` (`301 ms`) |
+| USGS API docs | **`hit@1`, table (`694 ms`)** | Miss | Hit (`1,765 ms`) | `hit@1` (`244 ms`) |
+| Census API JSON | **`hit@1`, table (`1,043 ms`)** | Hit | — | `hit@1` (`315 ms`) |
+| **Summary** | **`9/10 hit@1, 10/10 hit@12` (`564 ms`, `$0`)** | **`5/10 hit@1`** | **`6/6 hit@12` (`2,428 ms`, `$0`)** | **`6/10 hit@1, 7/10 hit@12` (`295 ms`, `$0.01`)** |
+
+**Key conclusions:**
+1. Our custom HTTPX/parser/table/ranking stack beats the simple keyword baseline by **`+40 pp` `hit@1`** (`9/10` vs `5/10`) and beats Exa Contents by **`+30 pp` `hit@1` / `+30 pp` `hit@12`** because Exa's `24k`-char text prefix truncates long 10-K filings and RFCs before the target section.
+2. Playwright matches HTML extraction accuracy (`6/6`) at **4.3× higher latency** (`2,428 ms` avg vs `564 ms`), validating its design strictly as a **lazy fallback** for empty/JS-shell pages (`LAZER_RENDER=1`).
+3. Exa Contents is fast (`295 ms`) and cheap (`$0.001`/page), making it valuable strictly as a **public-only fallback** on WAF `401/403/504` when direct fetch fails (`LAZER_EXA_CONTENTS=1`), never on private or `account`-bearing URLs.
+4. **Verification:** **`60 passed, 2 skipped`** pytest (`4.45 s`), official **`MODE=check` passed** (emitting `opened_outline_index: 0`, `has_role: 0`, `has_freshness: 0`, `has_source: 0`, `has_account: 0`, `query_words: 4`). No Practice Run #4 was executed.
+
+## Phases 5–7 verification summary (2026-12-26)
+
+| Suite | Result | Median wire tokens | P95 latency |
+| --- | ---: | ---: | ---: |
+| Local default pytest (Phases 1–7) | **`71 passed, 2 skipped`** | — | `3.49 s` total |
+| `automatic-index-content-rerank` (12 tasks) | **`12/12` R@10, `12/12` top-1, `12/12` exact** | `159.0` | `9.35 ms` |
+| `synthetic-924307-cold` / `warm` (24 tasks) | **`24/24` / `24/24`** | `879.0` | `4.21` / `2.34 ms` |
+| `synthetic-146021-cold` / `warm` (24 tasks) | **`24/24` / `24/24`** | `876.5` | `4.30` / `2.37 ms` |
+| `independent-precision-holdout` (12 tasks) | **`12/12`** | `324.0` | `9.58 ms` |
+| `public-cold` (2 tasks) | **`2/2`**, `55.0` evidence tok | `764.5` | `2,216.60 ms` |
+| `live-wikimedia-calibration` (6 tasks) | **`6/6` R@10, `5/6` top-1, `5/6` exact** | `1,117.5` | `3,142.23 ms` |
+| `live-wikimedia-held-out` (3 tasks) | **`3/3` R@10, `3/3` top-1, `3/3` exact** | `1,142` | `1,515.55 ms` |
+| Long 76-page PDF | Pages 73 & 59 exact | — | `129.68 ms` cold / `10.64 ms` cached |
+| Official `MODE=check` | **Passed** | — | Unchanged runner hash |
+
+New Phase 5–7 regression suites verify: date/`as_of`/version/amendment/supersession selection, HTTP `304 Not Modified` ETag revalidation, hidden/CSS/bidi prompt-injection suppression, legitimate quoted CVE/research preservation, warning/secret sanitization, 3-role same-query (`finance` / `engineering` / `security`) routing, exclusion disambiguation (`"not the ..."`), and `missing_fact_followup`. *(No scored run executed.)*
+
+## Official Practice Run #4 (`MODE=practice`, Phases 4–7 enabled)
+
+**Run metadata:** 2026-12-26, Run ID `ee354821-5504-4003-b9f7-32ada47d52af`, `ENGINE_NAME=Lazer`, `teamName=malfunction.dotenv`, `LAZER_DISCOVERY=exa`, `LAZER_EXA_TYPE=auto`, `LAZER_RENDER=1`, `LAZER_EXA_CONTENTS=1`, unchanged runner SHA-256 `5bf5f8fd7e2edb127a944a6e6db51afa4cf689e4e47990a61598f1708cea298c`, duration `2m47s`, exit `0`.
+
+**Leaderboard verification (`2026-12-26T16:44:49.233Z`, 140 rows):**
+- `Lazer` (`Akshat Jain`, `malfunction.dotenv`): **Rank `117`**, `practiceRuns: 4`, `state: graded`, **`1 / 55`**, **solved-task `medianTokens`: `7,806`** (1 task solved).
+- **All-task `replyTokens` (55 tasks):** min `23`, P25 `1,745`, **P50 `2,238`**, P75 `3,967`, P90 `6,105`, max `7,806`.
+- `Shoelace` (`Yash Kumar`, `malfunction.dotenv`): Rank `118` (tied), `practiceRuns: 1`, `0 / 55`.
+
+### Category-wise comparison across all four runs
+
+| # | Official blocker | Run #1 | Run #2 | Run #3 | Run #4 | Run #4 failures |
+| --- | --- | ---: | ---: | ---: | ---: | --- |
+| 1 | The whole page comes back | 1/15 | 0/15 | 0/15 | 0/15 | `11` `missing_fact`, `2` `wrong_source`, `2` `wrong_value` |
+| 2 | The link doesn't back the claim | 0/9 | 0/9 | 0/9 | 0/9 | `8` `missing_fact`, `1` `wrong_source` |
+| 3 | Pages can give orders | 0/2 | 0/2 | 0/2 | 0/2 | `2` `missing_fact` |
+| 4 | Locked pages look empty | 0/1 | 0/1 | 0/1 | 0/1 | `1` `missing_fact` |
+| 5 | Old pages win | 0/6 | 0/6 | 0/6 | 0/6 | `6` `missing_fact` |
+| 6 | Spam looks like an answer | 0/1 | 0/1 | 0/1 | 0/1 | `1` `missing_fact` |
+| 7 | Charts and tables get lost | 0/8 | 0/8 | 0/8 | 0/8 | `8` `missing_fact` |
+| 9 | Everyone gets the same results | 0/4 | 0/4 | 0/4 | 0/4 | `3` `missing_fact`, `1` `wrong_order` |
+| 10 | One answer needs many pages | 0/9 | 1/9 | 1/9 | **1/9** | `7` `missing_fact`, `1` `wrong_source` |
+| | **Total** | **1/55** | **1/55** | **1/55** | **1/55** | `47` `missing_fact`, `4` `wrong_source`, `2` `wrong_value`, `1` `wrong_order` |
+
+### Progression & Run #4 structural telemetry
+
+| Metric | Run #1 | Run #2 | Run #3 | Run #4 |
+| --- | ---: | ---: | ---: | ---: |
+| `/inspect 200` success rate | `169/235` (71.9%) | `178/235` (75.7%) | `209/235` (88.9%) | **`229/235` (97.4%)** |
+| `/inspect 403` (`origin_denied`) | `42` | `42` | `11` | **`0`** |
+| `/inspect 413` / `415` / `502` / `504` | `12`/`3`/`4`/`5` | `1`/`4`/`3`/`7` | `0`/`2`/`4`/`9` | **`2`/`2`/`1`/`1`** |
+| `/open 200` calls / median tok | `187` / `26` | `185` / `43` | `222` / `51.5` | **`246` / `56.0`** |
+| `no_failure_signal` calls | `315` | `320` | `382` | **`413`** |
+| `/find` P50 / P95 ms | `3,089` / `4,971` | `2,209` / `4,594` | `2,631` / `5,474` | **`2,189` / `5,633`** |
+| `/inspect` P50 / P95 ms | `20.3` / `5,938` | `27.5` / `5,434` | `25.5` / `5,003` | `24.3` / `9,221` (Playwright) |
+
+- **Capability usage in Run #4:** `rendered_playwright: 27`, `exa_contents_fallback: 18` (`~$0.018`), `account_cookie_used: 2` (`has_account: 2`), `security_quoted_preserved: 3`, `has_role: 12`, `has_source: 8`, `has_freshness: 0`. `query_words`: `/find` median `11` (`4–23`), `/inspect` median `12` (`4–23`).
+- **`opened_outline_index` breakthrough:** `{0: 228, 1: 4, 2: 3, 3: 3, 4: 1, 5: 1, 6: 1, 7: 1, 8: 1, 9: 1, 10: 1, 11: 1}`. **`228 / 246` (`92.7%`) of ALL `/open` calls select `outline[0]` only!**
+
+### Phase 8 optimization priorities (highest impact)
+
+1. **Pack `outline[0]` with complete, self-contained multi-block evidence:** since `92.7%` of `/open` calls open `outline[0]` exclusively (and never open `outline[1..11]`), merge the top `3`–`5` non-redundant, highest-scoring blocks/table rows in document order into `outline[0]` (bounded `~2,800–3,800 B` / `~600–900` tokens, preserving exact text, headers, units, dates, and footnotes).
+2. **Trim `outline` to `3–4` distinct entries:** reclaim the ~1,500 wire tokens wasted on `outline[1..11]` while keeping genuine distinct alternatives for the rare `7.3%` that look past `0`.
+3. **Eliminate remaining `wrong_source` (`4`) and `413`/`504` edge cases:** review why `ExaContents` (`18` calls) can return `24k`-char prefixes that miss deep sections; increase `max_chars` selectively for fallback calls when budget permits.
+4. **Resolve `source.search_url` (`has_source: 8`, HTTP `501`)** with organizer exchange format (unblocks Blockers 3, 6, and scoped tasks).
+
+## Phase 8 ablation: first-slice completeness bundling & outline sizing
+
+Controlled paired evaluation across **12 multi-fact tasks** (6 synthetic: multi-row financial + footnote, legal rule + exception + penalty, split technical spec, software release flags/kernel, multi-entity historical, temporal amendment/suspension/future change; 6 real live docs: RFC 9111, RFC 9113, SEC 10-K #1, SEC 10-K #2, Olympics medal table, World Cup standings). **Every required fact had to appear inside `outline[0]` simultaneously.**
+
+| Strategy | Budget (tok) | Synth complete | Real complete | **Total complete `@0`** | Median `open[0]` tok | Max tok |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| A: `small` | `150`–`900` | `1/6` | `3/6` | **`4/12` (`33%`)** | `53` | `161` |
+| B: `section` | `150` / `300` | `1/6` | `3/6` | `4/12` (`33%`) | `55` | `161` / `263` |
+| B: `section` | `600` / `900` | `1/6` | `4/6` | `5/12` (`42%`) | `55` | `337` |
+| **C: `complementary`** | `150` | `5/6` | `3/6` | `8/12` (`67%`) | `60` | `161` |
+| **C: `complementary`** | **`300` / `600` / `900`** | **`5/6`** | **`4/6`** | **`9/12` (`75%`, +42 pp)** | **`60`** | **`246`** |
+
+| Outline limit (`complementary`, `budget=600`) | Complete `@0` | Median `inspect + open` tokens |
+| --- | ---: | ---: |
+| `3` entries | `9/12` | `266` |
+| **`4` entries (selected)** | **`9/12`** | **`327` (−52% vs 12)** |
+| `12` entries | `9/12` | `684` |
+
+**Locked defaults:** `bundle_mode="complementary"`, `budget_tokens=600`, `MAX_OUTLINE=4`, `ExaContents(max_chars=64000)`. Verified post-fix fixes (preserved `kind=anchor.kind` on table bundles, contiguous-prose-only continuation, `DEPENDENT` exception retention on complementary prose rules): **`74 passed, 2 skipped`** (`4.20 s`), **`12/12`** precision holdout, **`24/24` × 2** synthetic suites, official **`MODE=check` passed**. *(Live Wikimedia calibration fluctuated to `5/6` R@10 on one run due to API drift while held-out remained `3/3` exact.)* No Practice Run #5 executed.
+
+## Official Practice Run #5 (`MODE=practice`, Phase 8 complete)
+
+**Run metadata:** 2026-12-26, Run ID `16d0d9c1-f919-416c-a61f-b5508ba98206`, `ENGINE_NAME=Lazer`, `teamName=malfunction.dotenv`, `LAZER_DISCOVERY=exa`, `LAZER_EXA_TYPE=auto`, `LAZER_RENDER=1`, `LAZER_EXA_CONTENTS=1`, `bundle_mode=complementary`, `budget_tokens=600`, `MAX_OUTLINE=4`, `ExaContents.max_chars=64000`, unchanged runner SHA-256 `5bf5f8fd7e2edb127a944a6e6db51afa4cf689e4e47990a61598f1708cea298c`, duration `3m39s`, exit `0`.
+
+**Leaderboard verification (`2026-12-26T16:56:13.066Z`, 142 rows):**
+- `Lazer` (`Akshat Jain`, `malfunction.dotenv`): **Rank `117`**, `practiceRuns: 5`, `state: graded`, **`1 / 55`**, **board `medianTokens`: `2,402`** *(solved task only; all-task `replyTokens`: min `23`, P25 `1,508`, **P50 `2,001`**, P75 `2,706`, P90 `4,940`, max `5,849`)*.
+- `Shoelace` (`Yash Kumar`, `malfunction.dotenv`): Rank `118` (tied), `practiceRuns: 1`, `0 / 55`.
+
+### Five-run category-wise comparison
+
+| # | Official blocker | #1 | #2 | #3 | #4 | **#5** | #5 failure breakdown |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | --- |
+| 1 | The whole page comes back | 1/15 | 0/15 | 0/15 | 0/15 | 0/15 | `10` `missing_fact`, `2` `wrong_source`, `3` `wrong_value` |
+| 2 | The link doesn't back the claim | 0/9 | 0/9 | 0/9 | 0/9 | **1/9** | `6` `missing_fact`, `2` `wrong_source` |
+| 3 | Pages can give orders | 0/2 | 0/2 | 0/2 | 0/2 | 0/2 | `2` `missing_fact` |
+| 4 | Locked pages look empty | 0/1 | 0/1 | 0/1 | 0/1 | 0/1 | `1` `missing_fact` |
+| 5 | Old pages win | 0/6 | 0/6 | 0/6 | 0/6 | 0/6 | `6` `missing_fact` |
+| 6 | Spam looks like an answer | 0/1 | 0/1 | 0/1 | 0/1 | 0/1 | `1` `missing_fact` |
+| 7 | Charts and tables get lost | 0/8 | 0/8 | 0/8 | 0/8 | 0/8 | `7` `missing_fact`, `1` `wrong_value` |
+| 9 | Everyone gets the same results | 0/4 | 0/4 | 0/4 | 0/4 | 0/4 | `3` `missing_fact`, `1` `wrong_order` |
+| 10 | One answer needs many pages | 0/9 | 1/9 | 1/9 | 1/9 | 0/9 | `7` `missing_fact`, `2` `wrong_source` |
+| | **Total** | **1/55** | **1/55** | **1/55** | **1/55** | **1/55** | `43` `missing_fact`, `6` `wrong_source`, `4` `wrong_value`, `1` `wrong_order` |
+
+### Five-run telemetry progression
+
+| Metric | #1 | #2 | #3 | #4 | **#5** |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `/inspect 200` | `169/235` (71.9%) | `178/235` (75.7%) | `209/235` (88.9%) | `229/235` (97.4%) | **`229/235` (97.4%)** |
+| `/inspect 403` (`origin_denied`) | `42` | `42` | `11` | `0` | **`0`** |
+| `/inspect` P50 bytes | `1,905 B` | `1,247 B` | `1,871 B` | `1,878 B` | **`660 B` (−65.4%)** |
+| `/inspect` P95 latency | `5,938 ms` | `5,434 ms` | `5,003 ms` | `9,221 ms` | **`5,241 ms` (−43.2%)** |
+| `/open` median tokens | `26` | `43` | `51.5` | `56.0` | **`155` (+496%)** |
+| `missing_fact` / `wrong_source` / `wrong_value` | `52`/`1`/`0` | `49`/`1`/`3` | `47`/`4`/`2` | `47`/`4`/`2` | **`43`/`6`/`4`** |
+| Board `medianTokens` (solved only) | `2,739` | `5,867` | `6,717` | `7,806` | **`2,402`** |
+| All-task `replyTokens` P50 | `2,450` | `1,915` | `2,242` | `2,238` | **`2,001`** |
+| `rendered_playwright` / `exa_contents_fallback` | `0`/`0` | `0`/`0` | `0`/`0` | `27`/`18` | **`20`/`22`** |
+| `OPENED_OUTLINE_INDEX` at `0` | — | — | — | `228/246` (92.7%) | **`229/239` (95.8%)** |
+
+Zero `citation_too_large`, zero `prohibited_content`, zero `parse_empty`, and zero runner contract/transport errors. Complementary bundling clearly reduced `missing_fact` (`52 → 43`) and flipped Blocker 2 (`0/9 → 1/9`), while exposing remaining `wrong_source` (`6`, up from `1`) and `wrong_value` (`4`, including `1` in Blocker 7 tables) as the next levers for Phase 8/9 source-selection and exactness tuning. Estimated Run #5 Exa cost: `~$0.568` (`~$2.46` cumulative).

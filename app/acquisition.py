@@ -1,4 +1,5 @@
 import asyncio
+import hashlib
 import ipaddress
 import re
 import socket
@@ -130,6 +131,30 @@ class Download:
     media_type: str
     charset: str | None
     body: bytes
+    etag: str | None = None
+    last_modified: str | None = None
+    not_modified: bool = False
+
+
+def origin_of(value: str) -> tuple[str, str, int] | None:
+    try:
+        parsed = httpx.URL(value)
+        host = parsed.raw_host.decode("ascii").lower()
+        port = parsed.port if parsed.port is not None else (443 if parsed.scheme == "https" else 80)
+        return (parsed.scheme.lower(), host, port) if parsed.scheme in {"http", "https"} and host else None
+    except (httpx.InvalidURL, ValueError, UnicodeError):
+        return None
+
+
+def account_origin_matches(url: str, login_url: str) -> bool:
+    target = origin_of(url)
+    login = origin_of(login_url)
+    return target is not None and login is not None and target == login
+
+
+def account_scope_key(login_url: str, username: str, cookie: str) -> str:
+    payload = f"{origin_of(login_url)}\n{username}\n{cookie}".encode("utf-8", errors="replace")
+    return hashlib.sha256(payload).hexdigest()[:24]
 
 
 class Fetcher:
@@ -146,8 +171,14 @@ class Fetcher:
     async def close(self):
         await self.pool.aclose()
 
-    async def fetch(self, value: str) -> Download:
-        return await self.read(value, user_agent=self.user_agent)
+    async def fetch(
+        self, value: str, *, cookie: str | None = None, allowed_origin: tuple[str, str, int] | None = None,
+        etag: str | None = None, last_modified: str | None = None,
+    ) -> Download:
+        return await self.read(
+            value, user_agent=self.user_agent, cookie=cookie, allowed_origin=allowed_origin,
+            etag=etag, last_modified=last_modified,
+        )
 
     async def fetch_json(self, value: str, user_agent: str) -> bytes:
         response = await self.read(value, json_only=True, user_agent=user_agent)
@@ -164,7 +195,13 @@ class Fetcher:
     async def read(
         self, value: str, *, json_only: bool = False, user_agent: str = "LazerEvidenceSearch/0.3",
         method: str = "GET", body: bytes | None = None, extra_headers: dict[str, str] | None = None,
+        cookie: str | None = None, allowed_origin: tuple[str, str, int] | None = None,
+        etag: str | None = None, last_modified: str | None = None,
     ) -> Download:
+        if cookie is not None and (
+            not cookie or any(ord(ch) < 32 or ord(ch) == 127 for ch in cookie) or allowed_origin is None
+        ):
+            raise EngineError("blocked", "Invalid session cookie scope.", 403)
         url = self.policy.validate(value)
         retried = False
         for _ in range(1 if json_only else 6):
@@ -179,9 +216,17 @@ class Fetcher:
                 "Accept-Encoding": "identity" if json_only else "gzip, deflate",
                 "Accept-Language": "en-US,en;q=0.9",
             }
+            if cookie is not None and origin_of(str(url)) == allowed_origin:
+                headers_out["Cookie"] = cookie
+                signal("account_cookie_used")
+            if method == "GET" and not json_only:
+                if etag:
+                    headers_out["If-None-Match"] = etag
+                if last_modified:
+                    headers_out["If-Modified-Since"] = last_modified
             if extra_headers:
                 for name, item in extra_headers.items():
-                    if name.lower() not in {"host", "accept-encoding", "content-length"}:
+                    if name.lower() not in {"host", "accept-encoding", "content-length", "cookie"}:
                         headers_out[name] = item
             try:
                 async with self.pool.stream(
@@ -213,6 +258,14 @@ class Fetcher:
                         signal("retry_attempted")
                         await asyncio.sleep(0.25)
                         continue
+                    if response.status == 304 and (etag or last_modified):
+                        signal("revalidated_304")
+                        return Download(
+                            str(url), "text/plain", "utf-8", b"",
+                            etag=headers.get("etag") or etag,
+                            last_modified=headers.get("last-modified") or last_modified,
+                            not_modified=True,
+                        )
                     if response.status != 200:
                         signal("http_502")
                         raise EngineError("internal", "Source returned an unexpected status.", 502)
@@ -265,4 +318,8 @@ class Fetcher:
         if encoding in COMPRESSED_ENCODINGS:
             raw = _decode_bounded(raw, encoding, limit)
             signal("gzip_decoded")
-        return Download(str(url), "application/json" if is_json and not json_only else media_type, mime.get_content_charset(), raw)
+        return Download(
+            str(url), "application/json" if is_json and not json_only else media_type,
+            mime.get_content_charset(), raw,
+            etag=headers.get("etag"), last_modified=headers.get("last-modified"),
+        )

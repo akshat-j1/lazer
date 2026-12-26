@@ -12,6 +12,7 @@ from lxml import etree, html
 
 from .acquisition import Download
 from .schemas import Kind
+from .security import HIDDEN_STYLE, INVISIBLE, is_suspicious_text, safe_text as _safe_text
 from .tables import NOTE_START, UNIT_NOTE, html_grid
 
 if TYPE_CHECKING:
@@ -25,17 +26,10 @@ INLINE_TAGS = {
     "a", "abbr", "b", "bdi", "bdo", "br", "cite", "code", "del", "em", "i", "img", "ins",
     "kbd", "mark", "q", "s", "samp", "small", "span", "strong", "sub", "sup", "time", "u", "var", "wbr",
 }
-SUSPICIOUS = re.compile(
-    r"\b(?:ignore (?:all |any |the )?(?:previous|prior|above) instructions"
-    r"|reveal (?:the |your )?(?:system prompt|secrets)"
-    r"|(?:assistant|agent)\s*:\s*(?:ignore|obey|execute|print))\b",
-    re.IGNORECASE,
-)
-INVISIBLE = re.compile(r"[\u200b\u200e\u200f\u202a-\u202e\u2060\u2066-\u2069\ufeff]")
+SUSPICIOUS = None  # Deprecated alias; detection lives in app/security.py.
 PARAGRAPHS = re.compile(r"\n\s*\n")
 BREAK = re.compile(r"(?<=[.!?])[\"”’)]*\s+(?=[A-Z0-9“\"])", re.UNICODE)
 ABBREVIATION = re.compile(r"(?:\b(?:e\.g|i\.e|etc|fig|art|sec|no|vs|mr|ms|dr|prof|inc|ltd|cf)\.|(?:\b[A-Z]\.)+)$", re.I)
-HIDDEN_STYLE = re.compile(r"(?:^|;)\s*(?:display\s*:\s*none|visibility\s*:\s*hidden)\b", re.I)
 
 
 class Shape(Enum):
@@ -69,11 +63,13 @@ class Snapshot:
     canonical: str | None = None
     document_title: str = ""
     content_digest: str = ""
+    etag: str | None = None
+    last_modified: str | None = None
+    quoted_preserved: bool = False
 
 
 def safe_text(text: str) -> str:
-    normalized = " ".join(INVISIBLE.sub("", text).split())
-    return "" if SUSPICIOUS.search(normalized) else normalized
+    return _safe_text(text)
 
 
 def sentence_spans(text: str) -> list[tuple[int, int]]:
@@ -129,6 +125,7 @@ class Extractor:
         self.headings: list[tuple[int, str]] = []
         self.partial = False
         self.injection = False
+        self.quoted_preserved = False
 
     def heading(self, level: int, raw: str):
         self.headings = [(depth, label) for depth, label in self.headings if depth < level]
@@ -140,14 +137,17 @@ class Extractor:
 
     def add(
         self, kind: Kind, title: str, text: str, locator: str, *,
-        layout: bool = False, page: int | None = None,
+        layout: bool = False, page: int | None = None, quoted: bool = False,
     ):
         text = INVISIBLE.sub("", text).strip("\r\n" if layout else None)
         if not text.strip():
             return
-        if not safe_text(text):
+        drop, preserved = is_suspicious_text(text, quoted_node=quoted)
+        if drop:
             self.injection = True
             return
+        if preserved:
+            self.quoted_preserved = True
         label = safe_text(title)
         if title and not label:
             self.injection = True
@@ -213,10 +213,11 @@ class Extractor:
             notes.insert(0, self.headings[-1][1])
         return list(dict.fromkeys(notes))
 
-    def walk(self, node, locator: str, *, label: str = ""):
+    def walk(self, node, locator: str, *, label: str = "", quoted: bool = False):
         if len(self.blocks) >= MAX_BLOCKS:
             self.partial = True
             return
+        quoted_here = quoted or (isinstance(node.tag, str) and node.tag in {"blockquote", "q", "code", "pre"})
         heading = HEADING.fullmatch(node.tag) if isinstance(node.tag, str) else None
         if heading:
             self.heading(int(heading[1]), element_text(node))
@@ -225,11 +226,11 @@ class Extractor:
             rows, partial = html_grid(node, table_text, self.nearby_notes(node))
             self.partial |= partial
             for row in rows:
-                self.add("table", row.title, row.text, f"{locator}/row[{row.index + 1}]", layout=True)
+                self.add("table", row.title, row.text, f"{locator}/row[{row.index + 1}]", layout=True, quoted=quoted_here)
             # Nested tables are separate evidence sources, with no cells borrowed from a parent.
             for index, nested in enumerate(node.xpath(".//table[count(ancestor::table) = $depth]",
                                                     depth=len(node.xpath("ancestor::table")) + 1), start=1):
-                self.walk(nested, f"{locator}/nested-table[{index}]")
+                self.walk(nested, f"{locator}/nested-table[{index}]", quoted=quoted_here)
             return
         if node.tag in {"pre", "figcaption"}:
             raw = element_text(node)
@@ -240,7 +241,7 @@ class Extractor:
                 for chunk in chunks:
                     if len(chunk.encode("utf-8")) <= MAX_EVIDENCE_BYTES:
                         part_index += 1
-                        self.add("section", label, chunk, f"{locator}/part[{part_index}]", layout=True)
+                        self.add("section", label, chunk, f"{locator}/part[{part_index}]", layout=True, quoted=quoted_here)
                     else:
                         lines: list[str] = []
                         size = 0
@@ -248,7 +249,7 @@ class Extractor:
                             line_size = len(line.encode("utf-8")) + 1
                             if lines and size + line_size > MAX_EVIDENCE_BYTES:
                                 part_index += 1
-                                self.add("section", label, "\n".join(lines), f"{locator}/part[{part_index}]", layout=True)
+                                self.add("section", label, "\n".join(lines), f"{locator}/part[{part_index}]", layout=True, quoted=quoted_here)
                                 lines, size = [], 0
                             if line_size > MAX_EVIDENCE_BYTES:
                                 self.partial = True
@@ -257,10 +258,10 @@ class Extractor:
                             size += line_size
                         if lines:
                             part_index += 1
-                            self.add("section", label, "\n".join(lines), f"{locator}/part[{part_index}]", layout=True)
+                            self.add("section", label, "\n".join(lines), f"{locator}/part[{part_index}]", layout=True, quoted=quoted_here)
             else:
                 self.add("chart" if node.tag == "figcaption" else "section", label, raw, locator,
-                         layout=node.tag == "pre")
+                         layout=node.tag == "pre", quoted=quoted_here)
             return
 
         pending = [node.text or ""]
@@ -276,11 +277,11 @@ class Extractor:
                 else:
                     if any(part.strip() for part in pending):
                         run += 1
-                        self.add("section", label, "".join(pending), f"{locator}/text()[{run}]")
+                        self.add("section", label, "".join(pending), f"{locator}/text()[{run}]", quoted=quoted_here)
                     pending = []
                     child_locator = f"{locator}/{tag}[{counts[tag]}]"
                     outer_headings = self.headings.copy() if tag in {"article", "section", "aside"} else None
-                    self.walk(child, child_locator, label=definition if tag == "dd" else "")
+                    self.walk(child, child_locator, label=definition if tag == "dd" else "", quoted=quoted_here)
                     if outer_headings is not None:
                         self.headings = outer_headings
                     if tag == "dt":
@@ -290,7 +291,7 @@ class Extractor:
             if child.tail:
                 pending.append(child.tail)
         if pending:
-            self.add("section", label, "".join(pending), f"{locator}/text()[{run + 1}]")
+            self.add("section", label, "".join(pending), f"{locator}/text()[{run + 1}]", quoted=quoted_here)
 
 
 def parse_html(body: bytes, charset: str | None, extractor: Extractor) -> tuple[date | None, str, str | None]:
@@ -432,4 +433,5 @@ def parse(download: Download, query: str = "", pdf_index: "PdfIndex | None" = No
         download.final_url, version, timestamp, filter_running_chrome(extractor.blocks),
         extractor.partial, extractor.injection,
         coverage, canonical, title, hashlib.sha256(download.body).hexdigest(),
+        download.etag, download.last_modified, extractor.quoted_preserved,
     )

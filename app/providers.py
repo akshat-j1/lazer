@@ -20,7 +20,9 @@ WIKI = "https://en.wikipedia.org/w/api.php"
 CROSSREF = "https://api.crossref.org/works"
 MWMBL = "https://api.mwmbl.org/api/v1/search/"
 EXA = "https://api.exa.ai/search"
+EXA_CONTENTS = "https://api.exa.ai/contents"
 EXA_TYPES = frozenset({"lite", "auto"})
+PRIVATE_TEST_SUFFIX = ".sites.hack.produck.dev"
 SCHOLARLY = re.compile(r"\b(?:authors?|journal|proceedings|paper|doi|peer.reviewed|study)\b", re.I)
 PROVIDER_DEADLINE = 5.0
 MAX_BATCH = 14
@@ -200,6 +202,58 @@ class Exa:
                 item["url"], title, clean(snippet, 900), date_value(item.get("publishedDate")),
             ))
         return results
+
+
+class ExaContents:
+    """Optional Exa /contents fallback strictly for public, non-authenticated URLs."""
+
+    def __init__(self, api_key: str, *, contact: str = "https://help.openai.com/", max_chars: int = 64000):
+        if (
+            not api_key or not api_key.isascii()
+            or any(ord(ch) < 33 or ord(ch) == 127 for ch in api_key)
+        ):
+            raise ValueError("Exa API key must be non-empty printable ASCII without whitespace")
+        self._api_key = api_key
+        self.max_chars = max_chars
+        self.user_agent = f"LazerEvidenceSearch/0.3 (+{contact[:180]})"
+        self.endpoint = EXA_CONTENTS
+        self.public_guard = DestinationPolicy(public_web=True)
+        self.caller = Fetcher(DestinationPolicy(public_hosts=frozenset({"api.exa.ai"})))
+
+    async def close(self):
+        await self.caller.close()
+
+    def permits(self, url: str) -> bool:
+        try:
+            parsed = self.public_guard.validate(url)
+            host = (parsed.host or "").rstrip(".").casefold()
+        except EngineError:
+            return False
+        return not host.endswith(PRIVATE_TEST_SUFFIX) and host != "sites.hack.produck.dev"
+
+    async def fetch_text(self, url: str) -> tuple[str, str, date | None] | None:
+        if not self.permits(url):
+            signal("exa_contents_blocked")
+            return None
+        payload = json.dumps({
+            "urls": [url],
+            "text": {"maxCharacters": self.max_chars},
+        }).encode("utf-8")
+        headers = {"x-api-key": self._api_key, "Content-Type": "application/json"}
+        try:
+            async with asyncio.timeout(8.0):
+                raw = await self.caller.post_json(self.endpoint, payload, self.user_agent, headers)
+            data = json.loads(raw)
+        except (EngineError, TimeoutError, ValueError, TypeError, UnicodeError):
+            return None
+        results = data.get("results") if isinstance(data, dict) else None
+        if not isinstance(results, list) or not results or not isinstance(results[0], dict):
+            return None
+        item = results[0]
+        text = item.get("text")
+        if not isinstance(text, str) or not text.strip():
+            return None
+        return text, clean(item.get("title"), 300), date_value(item.get("publishedDate"))
 
 
 def fuse(batches: list[list[Candidate]], *, constant: int = 20) -> list[Candidate]:
